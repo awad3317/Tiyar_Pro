@@ -123,21 +123,7 @@
                     </td>
                 </tr>
 
-                {{-- الصف 2: اسم المستلم + جواله --}}
-                <tr>
-                    <td class="text-right">
-                        <span class="text-xs font-bold text-slate-500 ml-1">اسم المستلم:</span>
-                        <span class="editable-field text-sm font-black text-slate-900">{{ $recipientName }}</span>
-                    </td>
-                    <td class="text-left">
-                        <span class="phone-badge">
-                            <span class="editable-field">{{ $recipientPhone }}</span>
-                            <span class="material-symbols-outlined text-[15px] text-rose-800">call</span>
-                        </span>
-                    </td>
-                </tr>
-
-                {{-- الصف 3: اسم المرسل + جواله --}}
+                {{-- الصف 2: اسم المرسل + جواله --}}
                 <tr>
                     <td class="text-right">
                         <span class="text-xs font-bold text-slate-500 ml-1">اسم المرسل:</span>
@@ -146,6 +132,20 @@
                     <td class="text-left">
                         <span class="phone-badge">
                             <span class="editable-field">{{ $senderPhone }}</span>
+                            <span class="material-symbols-outlined text-[15px] text-rose-800">call</span>
+                        </span>
+                    </td>
+                </tr>
+
+                {{-- الصف 3: اسم المستلم + جواله --}}
+                <tr>
+                    <td class="text-right">
+                        <span class="text-xs font-bold text-slate-500 ml-1">اسم المستلم:</span>
+                        <span class="editable-field text-sm font-black text-slate-900">{{ $recipientName }}</span>
+                    </td>
+                    <td class="text-left">
+                        <span class="phone-badge">
+                            <span class="editable-field">{{ $recipientPhone }}</span>
                             <span class="material-symbols-outlined text-[15px] text-rose-800">call</span>
                         </span>
                     </td>
