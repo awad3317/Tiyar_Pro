@@ -279,7 +279,9 @@
     <title>{{ $receiptTitle }} #{{ $receiptNumber }} - {{ $officeName }}</title>
 
     <!-- خطوط عربية وتنسيق Tailwind المحلي -->
-    <link href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&display=swap" rel="stylesheet" crossorigin="anonymous">
+    <link
+        href="https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&display=swap"
+        rel="stylesheet" crossorigin="anonymous">
     <script src="{{ asset('js/tailwind.js') }}"></script>
     <script>
         tailwind.config = {
@@ -847,13 +849,13 @@
 
                                         <tr>
                                             <td class="text-right">
-                                                <span class="text-xs font-bold text-slate-500 ml-1">اسم المستلم:</span>
+                                                <span class="text-xs font-bold text-slate-500 ml-1">اسم المرسل:</span>
                                                 <span
-                                                    class="editable-field text-sm font-black text-slate-900">{{ $recipientName }}</span>
+                                                    class="editable-field text-sm font-black text-slate-900">{{ $senderName }}</span>
                                             </td>
                                             <td class="text-left whitespace-nowrap">
                                                 <span class="phone-badge">
-                                                    <span class="editable-field">{{ $recipientPhone }}</span>
+                                                    <span class="editable-field">{{ $senderPhone }}</span>
                                                     <span
                                                         class="material-symbols-outlined text-[15px] text-rose-800">call</span>
                                                 </span>
@@ -862,13 +864,13 @@
 
                                         <tr>
                                             <td class="text-right">
-                                                <span class="text-xs font-bold text-slate-500 ml-1">اسم المرسل:</span>
+                                                <span class="text-xs font-bold text-slate-500 ml-1">اسم المستلم:</span>
                                                 <span
-                                                    class="editable-field text-sm font-black text-slate-900">{{ $senderName }}</span>
+                                                    class="editable-field text-sm font-black text-slate-900">{{ $recipientName }}</span>
                                             </td>
                                             <td class="text-left whitespace-nowrap">
                                                 <span class="phone-badge">
-                                                    <span class="editable-field">{{ $senderPhone }}</span>
+                                                    <span class="editable-field">{{ $recipientPhone }}</span>
                                                     <span
                                                         class="material-symbols-outlined text-[15px] text-rose-800">call</span>
                                                 </span>
