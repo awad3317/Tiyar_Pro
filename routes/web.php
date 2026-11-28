@@ -180,6 +180,7 @@ Route::prefix('office')->name('office.')->group(function () {
                 Route::get('/{shipment}/print', [ShipmentController::class, 'printSent'])->name('print');
                 Route::post('/{shipment}/dispatch', [ShipmentController::class, 'dispatch'])->name('dispatch');
                 Route::post('/{shipment}/cancel', [ShipmentController::class, 'cancel'])->name('cancel');
+                Route::post('/{shipment}/parcels/attach', [ShipmentController::class, 'attachParcels'])->name('attach-parcels');
                 Route::post('/{shipment}/parcels/{outgoingParcel}/detach', [ShipmentController::class, 'detachParcel'])->name('detach-parcel');
             });
 

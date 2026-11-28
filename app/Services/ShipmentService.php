@@ -352,6 +352,100 @@ class ShipmentService
     }
 
     /**
+     * إضافة طرد أو أكثر (بحالة في الانتظار وغير مضموم لأي شحنة) إلى شحنة قائمة
+     * مسموح فقط عندما تكون الشحنة في حالة (قيد التجهيز / في الانتظار) أو (في الطريق).
+     */
+    public function attachParcels(Shipment $shipment, Office $office, array $parcelIds): Shipment
+    {
+        $rawIds = array_values(array_unique(array_filter(
+            array_map(fn ($id) => trim((string) $id), $parcelIds)
+        )));
+
+        if (empty($rawIds)) {
+            throw new DomainException('يرجى مسح أو تحديد طرد واحد على الأقل لإضافته إلى الشحنة.');
+        }
+
+        return DB::transaction(function () use ($shipment, $office, $rawIds): Shipment {
+            // قفل الطرود أولاً ثم الشحنة بنفس الترتيب القياسي لمنع أي Deadlock
+            $parcels = OutgoingParcel::with('destinationOffice:id,name,branch_name')
+                ->where('office_id', $office->id)
+                ->whereIn('id', $rawIds)
+                ->lockForUpdate()
+                ->get();
+
+            $lockedShipment = Shipment::query()
+                ->whereKey($shipment->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ((int) $lockedShipment->office_id !== (int) $office->id) {
+                throw new DomainException('غير مصرح لك بالتعديل على هذه الشحنة.');
+            }
+
+            if (! in_array($lockedShipment->status, [ShipmentStatus::DRAFT, ShipmentStatus::IN_TRANSIT], true)) {
+                throw new DomainException('يمكن إضافة طرود للشحنة فقط عندما تكون في حالة (قيد التجهيز) أو (في الطريق).');
+            }
+
+            if ($parcels->count() !== count($rawIds)) {
+                throw new DomainException('بعض الطرود المحددة غير موجودة أو لا تتبع مكتبكم.');
+            }
+
+            foreach ($parcels as $parcel) {
+                if ($parcel->shipment_id !== null) {
+                    throw new DomainException("الطرد (سند #{$parcel->receipt_number}) مضموم مسبقاً إلى شحنة أخرى.");
+                }
+                if ($parcel->status !== OutgoingParcelStatus::PENDING) {
+                    throw new DomainException("الطرد (سند #{$parcel->receipt_number}) ليس في حالة (في الانتظار) ولا يمكن إضافته.");
+                }
+            }
+
+            $updatePayload = ['shipment_id' => $lockedShipment->id];
+            if ($lockedShipment->status === ShipmentStatus::IN_TRANSIT) {
+                $updatePayload['status'] = OutgoingParcelStatus::IN_TRANSIT->value;
+                $updatePayload['dispatched_at'] = $lockedShipment->dispatched_at ?? now();
+            }
+
+            OutgoingParcel::query()
+                ->whereIn('id', $rawIds)
+                ->update($updatePayload);
+
+            // إعادة حساب عدد الطرود ومجاميع الشحنة ووجهاتها بعد الإضافة
+            $activeParcels = OutgoingParcel::with('destinationOffice:id,name,branch_name')
+                ->where('shipment_id', $lockedShipment->id)
+                ->where('status', '!=', OutgoingParcelStatus::CANCELLED->value)
+                ->get();
+
+            $totalPaid = 0.0;
+            $totalDeferred = 0.0;
+            $destinations = [];
+
+            foreach ($activeParcels as $p) {
+                $amount = (float) ($p->cod_amount ?? 0);
+                if ($p->payment_type === OutgoingPaymentType::DEFERRED) {
+                    $totalDeferred += $amount;
+                } else {
+                    $totalPaid += $amount;
+                }
+
+                $destLabel = $p->destinationLabel();
+                if ($destLabel !== '' && ! in_array($destLabel, $destinations, true)) {
+                    $destinations[] = $destLabel;
+                }
+            }
+
+            $lockedShipment->update([
+                'parcels_count'         => $activeParcels->count(),
+                'total_paid_amount'     => round($totalPaid, 2),
+                'total_deferred_amount' => round($totalDeferred, 2),
+                'total_amount'          => round($totalPaid + $totalDeferred, 2),
+                'destinations_summary'  => $destinations,
+            ]);
+
+            return $lockedShipment->fresh(['office:id,name,branch_name', 'parcels.destinationOffice:id,name,branch_name']);
+        });
+    }
+
+    /**
      * رفض/إلغاء كشف وارد من مكتب خارجي قبل استلام أي طرد منه.
      */
     public function rejectExternalShipment(Shipment $shipment, Office $receivingOffice, ?string $reason = null): Shipment

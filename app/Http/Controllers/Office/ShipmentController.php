@@ -494,7 +494,68 @@ class ShipmentController extends Controller
             'parcels.linkedIncomingParcel:id,status',
         ]);
 
-        return view('office.shipments.sent-show', compact('office', 'shipment'));
+        $canAttachParcels = in_array(
+            $shipment->status,
+            [ShipmentStatus::DRAFT, ShipmentStatus::IN_TRANSIT],
+            true
+        );
+
+        $availableParcels = $canAttachParcels
+            ? $this->getScannableParcelsPayload($office)
+            : [];
+
+        return view('office.shipments.sent-show', compact('office', 'shipment', 'canAttachParcels', 'availableParcels'));
+    }
+
+    /**
+     * إضافة طرد أو أكثر إلى شحنة قائمة (مسموح فقط في حالتي قيد التجهيز / في الطريق).
+     */
+    public function attachParcels(Request $request, Shipment $shipment): JsonResponse|RedirectResponse
+    {
+        /** @var Office $office */
+        $office = Auth::guard('office')->user();
+        abort_unless((int) $shipment->office_id === (int) $office->id, 403);
+
+        $validated = $request->validate([
+            'parcel_ids'   => ['required', 'array', 'min:1', 'max:300'],
+            'parcel_ids.*' => ['required', 'uuid'],
+        ], [
+            'parcel_ids.required' => 'يرجى مسح أو تحديد طرد واحد على الأقل لإضافته.',
+            'parcel_ids.min'      => 'يرجى مسح أو تحديد طرد واحد على الأقل لإضافته.',
+        ]);
+
+        try {
+            $updated = $this->shipmentService->attachParcels($shipment, $office, $validated['parcel_ids']);
+            $addedCount = count(array_unique($validated['parcel_ids']));
+            $msg = $addedCount === 1
+                ? "تمت إضافة الطرد إلى كشف الشحنة #{$updated->shipment_number} بنجاح."
+                : "تمت إضافة ({$addedCount}) طرود إلى كشف الشحنة #{$updated->shipment_number} بنجاح.";
+
+            if ($request->expectsJson() || $request->ajax()) {
+                return response()
+                    ->json([
+                        'ok'       => true,
+                        'message'  => $msg,
+                        'shipment' => $this->serializeShipmentForOffline($updated),
+                    ])
+                    ->withHeaders(self::NO_CACHE_HEADERS);
+            }
+
+            return redirect()
+                ->route('office.shipments.sent.show', $updated)
+                ->with('success', $msg);
+        } catch (DomainException $e) {
+            if ($request->expectsJson() || $request->ajax()) {
+                return response()
+                    ->json([
+                        'ok'      => false,
+                        'message' => $e->getMessage(),
+                    ], 422)
+                    ->withHeaders(self::NO_CACHE_HEADERS);
+            }
+
+            return back()->with('error', $e->getMessage());
+        }
     }
 
     /**

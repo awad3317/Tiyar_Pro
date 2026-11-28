@@ -32,6 +32,10 @@
         );
 
         $canDispatch = $shipment->status === \App\Enums\ShipmentStatus::DRAFT && $activeParcels->isNotEmpty();
+        $canAttachParcels = isset($canAttachParcels)
+            ? (bool) $canAttachParcels
+            : in_array($shipment->status, [\App\Enums\ShipmentStatus::DRAFT, \App\Enums\ShipmentStatus::IN_TRANSIT], true);
+        $availableParcels = $availableParcels ?? [];
         $canCancel =
             $shipment->status !== \App\Enums\ShipmentStatus::CANCELLED
             && in_array(
@@ -87,8 +91,12 @@
         </style>
     @endpush
 
-    <main class="flex-1 p-3.5 lg:p-6 space-y-3.5 print:hidden" x-data="sentShipmentShowPage()"
-        @keydown.escape.window="closeDetachModal(); closeCancelModal()">
+    <main class="flex-1 p-3.5 lg:p-6 space-y-3.5 print:hidden"
+        x-data="sentShipmentShowPage({
+            availableParcels: @js($availableParcels),
+            lookupUrl: @js(route('office.shipments.sent.lookup'))
+        })"
+        @keydown.escape.window="closeDetachModal(); closeCancelModal(); closeAttachModal()">
 
         {{-- شريط علوي للرجوع والطباعة المباشرة (مطابق لتطبيق المحاسب) --}}
         <div class="flex items-center justify-between gap-2 no-print">
@@ -193,9 +201,20 @@
 
         {{-- جدول/بطاقات الطرود داخل الشحنة --}}
         <div class="space-y-2" @click="handleParcelListClick($event)">
-            <h3 class="text-xs font-extrabold text-slate-700 lg:dark:text-slate-200 px-1">
-                الطرود المضمومة ({{ $activeParcels->count() }})
-            </h3>
+            <div class="flex items-center justify-between gap-2 px-1">
+                <h3 class="text-xs font-extrabold text-slate-700 lg:dark:text-slate-200">
+                    الطرود المضمومة ({{ $activeParcels->count() }})
+                </h3>
+
+                @if ($canAttachParcels)
+                    <button type="button"
+                        @click="openAttachModal()"
+                        class="no-print inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold shadow-xs active:scale-95 transition-all">
+                        <span class="material-symbols-outlined text-[16px]">add_box</span>
+                        <span>إضافة طرود للشحنة</span>
+                    </button>
+                @endif
+            </div>
 
             @forelse ($activeParcels as $parcel)
                 @php
@@ -282,6 +301,148 @@
                 </div>
             @endforelse
         </div>
+
+        {{-- مودال إضافة طرود جديدة للشحنة (متاح فقط في حالتي في الانتظار / في الطريق) --}}
+        @if ($canAttachParcels)
+            <div x-show="attachModal.open" x-cloak
+                class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-2 sm:p-4 no-print">
+                <div class="fixed inset-0 bg-slate-950/60" @click="closeAttachModal()"></div>
+
+                <div class="relative w-full max-w-lg max-h-[88vh] bg-white lg:dark:bg-[#24303F] rounded-3xl shadow-2xl border border-slate-200 lg:dark:border-slate-700/60 z-10 flex flex-col overflow-hidden text-right">
+                    <div class="py-3 px-4 bg-primary lg:dark:bg-[#1C2434] lg:dark:border-b lg:dark:border-slate-700/60 text-white flex items-center justify-between shrink-0">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="material-symbols-outlined text-secondary text-xl">add_box</span>
+                            <div class="min-w-0">
+                                <h3 class="text-sm font-extrabold truncate">إضافة طرود إلى كشف #{{ $shipment->shipment_number }}</h3>
+                                <p class="text-[10px] text-slate-300 truncate">
+                                    {{ $shipment->status === \App\Enums\ShipmentStatus::IN_TRANSIT ? 'ستتحول الطرود المضافة تلقائياً إلى حالة (في الطريق)' : 'ستُضاف الطرود إلى هذه المسودة قبل الشحن' }}
+                                </p>
+                            </div>
+                        </div>
+                        <button type="button" @click="closeAttachModal()" :disabled="attachModal.submitting"
+                            class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center shrink-0">
+                            <span class="material-symbols-outlined text-base">close</span>
+                        </button>
+                    </div>
+
+                    <div class="flex-1 overflow-y-auto p-4 space-y-3">
+                        {{-- 1. مسح الباركود أو إدخال رقم السند --}}
+                        <div class="space-y-1.5">
+                            <label class="block text-[11px] font-extrabold text-slate-600 lg:dark:text-slate-300">
+                                مسح باركود الطرد أو إدخال رقم السند
+                            </label>
+                            <div class="flex gap-1.5">
+                                <input type="text"
+                                    x-ref="attachScanInput"
+                                    x-model="attachModal.scanCode"
+                                    @keydown.enter.prevent="handleAttachScan(attachModal.scanCode)"
+                                    dir="ltr"
+                                    autocomplete="off"
+                                    placeholder="امسح الباركود أو اكتب رقم السند ثم Enter"
+                                    class="flex-1 py-2 px-3 text-xs font-mono font-bold text-slate-800 lg:dark:text-slate-100 rounded-xl border border-slate-200 lg:dark:border-slate-700 bg-slate-50 lg:dark:bg-[#1A222C] focus:bg-white lg:dark:focus:bg-[#1A222C] outline-none focus:border-secondary">
+                                <button type="button"
+                                    @click="handleAttachScan(attachModal.scanCode)"
+                                    :disabled="attachModal.isLookingUp"
+                                    class="px-3.5 py-2 rounded-xl bg-primary text-secondary text-xs font-extrabold hover:opacity-95 disabled:opacity-50 shrink-0">
+                                    <span x-text="attachModal.isLookingUp ? '...' : 'ضم'"></span>
+                                </button>
+                            </div>
+
+                            <div x-show="attachModal.feedback.text" x-cloak
+                                :class="attachModal.feedback.type === 'success'
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 lg:dark:bg-emerald-500/15 lg:dark:border-emerald-500/30 lg:dark:text-emerald-300'
+                                    : 'bg-rose-50 border-rose-200 text-rose-800 lg:dark:bg-rose-500/15 lg:dark:border-rose-500/30 lg:dark:text-rose-300'"
+                                class="px-2.5 py-2 rounded-xl border text-[11px] font-extrabold flex items-center gap-1.5">
+                                <span class="material-symbols-outlined text-base shrink-0"
+                                    x-text="attachModal.feedback.type === 'success' ? 'check_circle' : 'error'"></span>
+                                <span x-text="attachModal.feedback.text"></span>
+                            </div>
+                        </div>
+
+                        {{-- 2. الطرود المختارة للإضافة --}}
+                        <div x-show="attachModal.selected.length > 0" class="space-y-1.5">
+                            <p class="text-[11px] font-extrabold text-emerald-700 lg:dark:text-emerald-400">
+                                الطرود المحددة للإضافة (<span x-text="attachModal.selected.length"></span>):
+                            </p>
+                            <div class="space-y-1.5 max-h-40 overflow-y-auto">
+                                <template x-for="p in attachModal.selected" :key="p.id">
+                                    <div class="bg-emerald-50/60 lg:dark:bg-emerald-500/10 border border-emerald-200 lg:dark:border-emerald-500/30 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-xs">
+                                        <div class="min-w-0">
+                                            <div class="flex items-center gap-1.5 flex-wrap">
+                                                <span class="px-1.5 py-0.5 rounded bg-white lg:dark:bg-slate-800 font-mono text-[10px] font-black text-primary lg:dark:text-slate-100" x-text="'#' + p.receipt_number"></span>
+                                                <span class="font-extrabold text-slate-800 lg:dark:text-slate-100 truncate" x-text="p.package_type"></span>
+                                            </div>
+                                            <p class="text-[10px] text-slate-500 lg:dark:text-slate-400 truncate mt-0.5"
+                                                x-text="(p.destination_label || p.destination || '') + ' • ' + (p.recipient_name || 'بدون اسم')"></p>
+                                        </div>
+                                        <button type="button" @click="removeAttachParcel(p.id)" title="إزالة"
+                                            class="w-7 h-7 rounded-lg bg-rose-50 hover:bg-rose-100 lg:dark:bg-rose-500/15 text-rose-600 lg:dark:text-rose-400 flex items-center justify-center shrink-0">
+                                            <span class="material-symbols-outlined text-base">delete</span>
+                                        </button>
+                                    </div>
+                                </template>
+                            </div>
+                        </div>
+
+                        {{-- 3. اختيار يدوي من الطرود الصادرة المتاحة (في الانتظار) --}}
+                        <div class="space-y-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[11px] font-extrabold text-slate-600 lg:dark:text-slate-300">
+                                    الطرود الصادرة المتاحة في الانتظار (<span x-text="unselectedAvailableParcels.length"></span>)
+                                </span>
+                            </div>
+
+                            <input type="text"
+                                x-model="attachModal.search"
+                                placeholder="تصفية برقم السند أو المستلم أو الوجهة..."
+                                class="w-full py-1.5 px-3 text-xs font-bold text-slate-700 lg:dark:text-slate-100 rounded-xl border border-slate-200 lg:dark:border-slate-700 bg-slate-50 lg:dark:bg-[#1A222C] outline-none focus:border-secondary">
+
+                            <div class="bg-slate-50 lg:dark:bg-[#1A222C] border border-slate-200/80 lg:dark:border-slate-700/60 rounded-xl p-2 max-h-48 overflow-y-auto space-y-1.5">
+                                <template x-if="unselectedAvailableParcels.length === 0">
+                                    <p class="text-[11px] text-slate-400 text-center py-3 font-bold">
+                                        لا توجد طرود صادرة إضافية في حالة (في الانتظار).
+                                    </p>
+                                </template>
+                                <template x-for="p in unselectedAvailableParcels" :key="p.id">
+                                    <button type="button" @click="selectAttachParcel(p)"
+                                        class="w-full text-right bg-white lg:dark:bg-[#24303F] hover:bg-amber-50/70 lg:dark:hover:bg-amber-500/10 border border-slate-200 lg:dark:border-slate-700/60 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] transition-colors">
+                                        <div class="min-w-0">
+                                            <div class="flex items-center gap-1.5">
+                                                <span class="font-mono font-black text-primary lg:dark:text-slate-100" x-text="'#' + p.receipt_number"></span>
+                                                <span class="font-bold text-slate-700 lg:dark:text-slate-200 truncate" x-text="p.package_type"></span>
+                                            </div>
+                                            <p class="text-[10px] text-slate-400 truncate mt-0.5"
+                                                x-text="(p.destination_label || p.destination || '') + ' • ' + (p.recipient_name || 'بدون اسم') + ' (' + (p.recipient_phone || '') + ')'"></p>
+                                        </div>
+                                        <span class="px-2 py-1 rounded-lg bg-amber-500 text-slate-950 font-extrabold shrink-0">+ ضم</span>
+                                    </button>
+                                </template>
+                            </div>
+                        </div>
+                    </div>
+
+                    <form method="POST"
+                        action="{{ route('office.shipments.sent.attach-parcels', $shipment) }}"
+                        @submit="if (typeof window.requireOnlineAction === 'function' && !window.requireOnlineAction()) { $event.preventDefault(); return; } attachModal.submitting = true"
+                        class="shrink-0 border-t border-slate-100 lg:dark:border-slate-700/60 px-4 py-3 bg-white lg:dark:bg-[#24303F] flex items-center gap-2">
+                        @csrf
+                        <template x-for="p in attachModal.selected" :key="'hid-' + p.id">
+                            <input type="hidden" name="parcel_ids[]" :value="p.id">
+                        </template>
+                        <button type="submit"
+                            :disabled="attachModal.submitting || attachModal.selected.length === 0"
+                            class="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-md shadow-emerald-600/20 flex items-center justify-center gap-1.5 transition-all disabled:opacity-50">
+                            <span class="material-symbols-outlined text-base">check_circle</span>
+                            <span x-text="attachModal.submitting ? 'جاري الإضافة...' : ('تأكيد إضافة (' + attachModal.selected.length + ') طرد')"></span>
+                        </button>
+                        <button type="button" @click="closeAttachModal()" :disabled="attachModal.submitting"
+                            class="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 lg:dark:bg-slate-800 lg:dark:hover:bg-slate-700 text-slate-700 lg:dark:text-slate-200 text-xs font-bold">
+                            إغلاق
+                        </button>
+                    </form>
+                </div>
+            </div>
+        @endif
 
         {{-- مودال تأكيد إلغاء الكشف بالكامل --}}
         @if ($canCancel)
@@ -392,10 +553,125 @@
 @endsection
 @push('scripts')
     <script>
-        function sentShipmentShowPage() {
+        function sentShipmentShowPage(config = {}) {
             return {
+                availableParcels: Array.isArray(config.availableParcels) ? config.availableParcels : [],
+                lookupUrl: config.lookupUrl || '',
                 cancelModal: { open: false, submitting: false },
                 detachModal: { open: false, url: '#', receipt: '', packageType: '', destination: '', submitting: false },
+                attachModal: {
+                    open: false,
+                    submitting: false,
+                    isLookingUp: false,
+                    scanCode: '',
+                    search: '',
+                    selected: [],
+                    feedback: { type: '', text: '' },
+                },
+
+                get unselectedAvailableParcels() {
+                    const selectedIds = new Set(this.attachModal.selected.map(p => String(p.id)));
+                    const q = String(this.attachModal.search || '').trim().toLowerCase();
+                    return this.availableParcels.filter(p => {
+                        if (selectedIds.has(String(p.id))) return false;
+                        if (!q) return true;
+                        const hay = [p.receipt_number, p.package_type, p.recipient_name, p.recipient_phone, p.destination_label, p.destination]
+                            .map(v => String(v || '').toLowerCase()).join(' ');
+                        return hay.includes(q);
+                    });
+                },
+
+                openAttachModal() {
+                    this.attachModal.open = true;
+                    this.attachModal.submitting = false;
+                    this.attachModal.scanCode = '';
+                    this.attachModal.search = '';
+                    this.attachModal.feedback = { type: '', text: '' };
+                    this.$nextTick(() => this.$refs.attachScanInput?.focus());
+                },
+
+                closeAttachModal() {
+                    if (this.attachModal.submitting) return;
+                    this.attachModal.open = false;
+                },
+
+                selectAttachParcel(parcel) {
+                    if (!parcel || !parcel.id) return;
+                    if (this.attachModal.selected.some(p => String(p.id) === String(parcel.id))) {
+                        this.attachModal.feedback = { type: 'error', text: 'تم تحديد هذا الطرد مسبقاً (سند #' + parcel.receipt_number + ').' };
+                        return;
+                    }
+                    this.attachModal.selected.push(parcel);
+                    this.attachModal.feedback = { type: 'success', text: 'تمت إضافة سند #' + parcel.receipt_number + ' للقائمة.' };
+                },
+
+                removeAttachParcel(id) {
+                    this.attachModal.selected = this.attachModal.selected.filter(p => String(p.id) !== String(id));
+                },
+
+                normalizeAttachCode(raw) {
+                    const ar = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+                    const fa = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
+                    const clean = String(raw || '')
+                        .replace(/[٠-٩]/g, d => ar.indexOf(d))
+                        .replace(/[۰-۹]/g, d => fa.indexOf(d))
+                        .trim();
+                    const m = clean.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+                    return m ? m[0].toLowerCase() : clean.replace(/^#+/, '').trim();
+                },
+
+                async handleAttachScan(rawCode) {
+                    const code = this.normalizeAttachCode(rawCode);
+                    this.attachModal.scanCode = '';
+                    this.attachModal.feedback = { type: '', text: '' };
+                    if (!code) return;
+
+                    // 1. بحث محلي فوري ضمن الطرود المتاحة
+                    const localMatch = this.availableParcels.find(p =>
+                        String(p.id || '').toLowerCase() === code.toLowerCase() ||
+                        String(p.receipt_number || '').trim() === code
+                    );
+                    if (localMatch) {
+                        this.selectAttachParcel(localMatch);
+                        this.$nextTick(() => this.$refs.attachScanInput?.focus());
+                        return;
+                    }
+
+                    // 2. استعلام سريع من السيرفر إن لم يكن ضمن القائمة المبدئية
+                    if (!this.lookupUrl || !navigator.onLine) {
+                        this.attachModal.feedback = { type: 'error', text: 'لم يتم العثور على طرد في الانتظار بهذا الرمز.' };
+                        return;
+                    }
+
+                    this.attachModal.isLookingUp = true;
+                    try {
+                        const token = document.querySelector('meta[name="csrf-token"]')?.content || '';
+                        const res = await fetch(this.lookupUrl, {
+                            method: 'POST',
+                            headers: {
+                                'Accept': 'application/json',
+                                'Content-Type': 'application/json',
+                                'X-Requested-With': 'XMLHttpRequest',
+                                'X-CSRF-TOKEN': token,
+                            },
+                            body: JSON.stringify({ code }),
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok || !data.ok || !data.parcel) {
+                            this.attachModal.feedback = { type: 'error', text: data.message || 'تعذر العثور على الطرد.' };
+                            return;
+                        }
+                        if (!this.availableParcels.some(p => String(p.id) === String(data.parcel.id))) {
+                            this.availableParcels.push(data.parcel);
+                        }
+                        this.selectAttachParcel(data.parcel);
+                    } catch (_) {
+                        this.attachModal.feedback = { type: 'error', text: 'تعذر الاتصال بالخادم لفحص الطرد.' };
+                    } finally {
+                        this.attachModal.isLookingUp = false;
+                        this.$nextTick(() => this.$refs.attachScanInput?.focus());
+                    }
+                },
 
                 handleParcelListClick(event) {
                     const btn = event.target?.closest('[data-card-action="share-receipt-image"]');
