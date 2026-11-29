@@ -136,6 +136,21 @@ class ParcelController extends Controller
         Cache::forget("sms_out_of_balance_office_{$office->id}");
         Cache::forget("sms_108_streak_office_{$office->id}");
 
+        // وضع تيار SMS المحلي: نضبط الحالة pending ونعيد كائن local_sms ليُرسلها الـ PWA محلياً
+        if ($office->hasLocalSmsConfigured()) {
+            $parcel->update([
+                'sms_status'         => 'pending',
+                'sms_failure_reason' => null,
+            ]);
+
+            return response()->json([
+                'success'    => true,
+                'sms_status' => 'pending',
+                'message'    => 'جاري إرسال رسالة الـ SMS عبر تطبيق تيار SMS المحلي...',
+                'local_sms'  => ParcelArrivalNotificationService::buildLocalSmsPayload($parcel, $office, true),
+            ]);
+        }
+
         // التحقق من وجود إعدادات httpSMS للمكتب
         if (empty($office->httpsms_api_key) || empty($office->httpsms_from_phone)) {
             return response()->json([
@@ -144,27 +159,7 @@ class ParcelController extends Controller
             ], 422);
         }
 
-        // تجهيز نص الرسالة بالاعتماد على قالب المكتب أو القالب الافتراضي
-        $defaultTemplate = "عميلنا العزيز،\nمكتب: {office} ({branch})\nتم استلام طردكم: {package}\nيرجى التوجه للفرع للاستلام. شكراً لتعاملكم معنا.";
-        $template = !empty($office->sms_template) ? $office->sms_template : $defaultTemplate;
-
-        $smsBody = str_replace(
-            ['{office}', '{branch}', '{package}', '{receipt}', '{recipient}', '{region}', '{source_region}', '{slot}', '{slot_number}'],
-            [
-                $office->name,
-                $office->branch_name ?? '',
-                $parcel->package_type,
-                $parcel->receipt_number ?? '',
-                $parcel->recipient_name ?? '',
-                $parcel->source_region ?? '',
-                $parcel->source_region ?? '',
-                $parcel->slot_number ?? '',
-                $parcel->slot_number ?? '',
-            ],
-            $template
-        );
-
-        $smsBody = str_replace(' ()', '', $smsBody);
+        $smsBody = ParcelArrivalNotificationService::composeArrivalSmsBody($parcel, $office);
 
         // إرسال الرسالة عبر خدمة SMS المستقلة
         $result = $smsService->send(
@@ -356,13 +351,13 @@ class ParcelController extends Controller
         set_time_limit(300);
 
         $createdParcels        = [];
+        $localSmsQueue         = [];
         $smsSuccessCount       = 0;
         $smsFailedCount        = 0;
         $whatsappQueuedCount   = 0;
 
-        // تجهيز قوالب الرسائل
-        $defaultTemplate = "عميلنا العزيز،\nمكتب: {office} ({branch})\nتم استلام طردكم: {package}\nيرجى التوجه للفرع للاستلام. شكراً لتعاملكم معنا.";
-        $smsTemplate = !empty($office->sms_template) ? $office->sms_template : $defaultTemplate;
+        // تجهيز قوالب الرسائل وحالة المزود
+        $usesLocalSms = $office->hasLocalSmsConfigured();
         $hasSmsGatewayConfigured = !empty($office->httpsms_api_key) && !empty($office->httpsms_from_phone);
         $isSmsOutOfBalance = Cache::has("sms_out_of_balance_office_{$office->id}");
 
@@ -430,24 +425,14 @@ class ParcelController extends Controller
                         'sms_status'         => 'failed_balance',
                         'sms_failure_reason' => 'انتهت باقة الرسائل أو نفد الرصيد في شريحة المكتب. يرجى شحن الباقة ثم الضغط على زر (إعادة إرسال).',
                     ]);
+                } elseif ($usesLocalSms) {
+                    $parcel->update([
+                        'sms_status'         => 'pending',
+                        'sms_failure_reason' => null,
+                    ]);
+                    $localSmsQueue[] = ParcelArrivalNotificationService::buildLocalSmsPayload($parcel, $office, false);
                 } elseif ($hasSmsGatewayConfigured) {
-                    $smsBody = str_replace(
-                        ['{office}', '{branch}', '{package}', '{receipt}', '{recipient}', '{region}', '{source_region}', '{slot}', '{slot_number}'],
-                        [
-                            $office->name,
-                            $office->branch_name ?? '',
-                            $parcel->package_type,
-                            $parcel->receipt_number ?? '',
-                            $parcel->recipient_name ?? '',
-                            $parcel->source_region ?? '',
-                            $parcel->source_region ?? '',
-                            $parcel->slot_number ?? '',
-                            $parcel->slot_number ?? '',
-                        ],
-                        $smsTemplate
-                    );
-
-                    $smsBody = str_replace(' ()', '', $smsBody);
+                    $smsBody = ParcelArrivalNotificationService::composeArrivalSmsBody($parcel, $office);
 
                     try {
                         $result = $smsService->send(
@@ -497,7 +482,7 @@ class ParcelController extends Controller
 
         $totalSaved = count($createdParcels);
 
-        return response()->json([
+        $responsePayload = [
             'success'            => true,
             'count'              => $totalSaved,
             'sms_sent'           => $smsSuccessCount,
@@ -509,7 +494,13 @@ class ParcelController extends Controller
             'whatsapp_queued'    => $whatsappQueuedCount,
             'message'            => "تم تسجيل {$totalSaved} طرد بنجاح (SMS: {$smsSuccessCount} ، واتساب مجدول: {$whatsappQueuedCount}).",
             'parcels'            => $createdParcels,
-        ]);
+        ];
+
+        if ($usesLocalSms) {
+            $responsePayload['local_sms_queue'] = $localSmsQueue;
+        }
+
+        return response()->json($responsePayload);
     }
 
     /**
@@ -620,7 +611,7 @@ class ParcelController extends Controller
             $feedbackMsg .= ' وتمت جدولة إشعار الواتساب.';
         }
 
-        return response()->json([
+        $singleResponse = [
             'success'               => true,
             'sms_sent'              => $smsSent,
             'sms_out_of_balance'    => (bool) $isSmsOutOfBalance,
@@ -629,8 +620,14 @@ class ParcelController extends Controller
             'whatsapp_queued'       => $whatsappQueued,
             'whatsapp_scheduled_at' => $notificationResult['whatsapp_scheduled_at']?->toIso8601String(),
             'message'               => $feedbackMsg,
-            'parcel'                => $parcel,
-        ]);
+            'parcel'                => $parcel->fresh() ?? $parcel,
+        ];
+
+        if (! empty($notificationResult['local_sms'])) {
+            $singleResponse['local_sms'] = $notificationResult['local_sms'];
+        }
+
+        return response()->json($singleResponse);
     }
 
     /**
@@ -804,6 +801,31 @@ class ParcelController extends Controller
 
         $count = $parcelsToRetry->count();
 
+        // وضع تيار SMS المحلي: نعيد مصفوفة local_sms_queue ليتكفل الـ PWA بإرسالها محلياً بدون استدعاء httpSMS
+        if ($office->hasLocalSmsConfigured()) {
+            $localSmsQueue = [];
+            if ($count > 0) {
+                $ids = $parcelsToRetry->pluck('id')->all();
+                Parcel::whereIn('id', $ids)->update([
+                    'sms_status'         => 'pending',
+                    'sms_failure_reason' => null,
+                ]);
+
+                foreach ($parcelsToRetry as $p) {
+                    $localSmsQueue[] = ParcelArrivalNotificationService::buildLocalSmsPayload($p, $office, false);
+                }
+            }
+
+            return response()->json([
+                'success'         => true,
+                'count'           => $count,
+                'local_sms_queue' => $localSmsQueue,
+                'message'         => $count > 0
+                    ? "تم تأكيد الشحن، وجاري إعادة إرسال رسائل {$count} طرد عبر تطبيق تيار SMS المحلي."
+                    : 'تم تأكيد الشحن بنجاح (لا توجد طرود فاشلة معلقة لليوم).',
+            ]);
+        }
+
         if ($count > 0) {
             // 4. اعتبار الرسائل مرسلة تلقائياً (sent) وتصفير سبب الفشل (وإن فشل أي منها سيعيده الويب هوك إلى الفشل)
             $ids = $parcelsToRetry->pluck('id')->all();
@@ -875,6 +897,146 @@ class ParcelController extends Controller
             'message' => $count > 0
                 ? "تم تأكيد الشحن، وجاري إعادة إرسال رسائل {$count} طرد في الخلفية."
                 : "تم تأكيد الشحن بنجاح (لا توجد طرود فاشلة معلقة لليوم).",
+        ]);
+    }
+
+    /**
+     * جلب إعدادات الاتصال المحلي بتطبيق "تيار SMS" (SMSGate) للمكتب المسجّل حالياً.
+     */
+    public function getLocalSmsConfig()
+    {
+        $office = Auth::guard('office')->user();
+        if (! $office) {
+            return response()->json(['enabled' => false], 401);
+        }
+
+        if (! $office->hasLocalSmsConfigured()) {
+            return response()
+                ->json(['enabled' => false])
+                ->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+        }
+
+        return response()
+            ->json([
+                'enabled'            => true,
+                'sms_provider'       => 'tiyar_local',
+                'url'                => 'http://127.0.0.1:8080',
+                'username'           => $office->local_sms_username,
+                'password'           => $office->local_sms_password,
+                'sim_number'         => (int) ($office->local_sms_sim ?: 1),
+                'webhook_url'        => route('webhooks.tiyar-sms', $office->id),
+                'webhook_secret'     => $office->ensureLocalSmsWebhookSecret(),
+                'has_cloud_fallback' => ! empty($office->httpsms_api_key) && ! empty($office->httpsms_from_phone),
+            ])
+            ->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    }
+
+    /**
+     * تأكيد نتيجة الإرسال المحلي من الـ PWA مع دعم التحويل التلقائي لـ httpSMS كخطة احتياطية (Fallback).
+     */
+    public function reportLocalSmsResult(Request $request, Parcel $parcel, HttpSmsService $smsService)
+    {
+        $office = Auth::guard('office')->user();
+        if (! $office || (int) $parcel->office_id !== (int) $office->id) {
+            return response()->json([
+                'success' => false,
+                'message' => 'غير مصرح لك بإدارة هذا الطرد.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'status'              => ['required', 'in:sent,local_failed'],
+            'provider_message_id' => ['nullable', 'string', 'max:100'],
+            'fallback_to_cloud'   => ['nullable', 'boolean'],
+            'error'               => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $parcel->refresh();
+
+        // 1. نجاح الإرسال المحلي عبر تطبيق تيار SMS
+        if ($validated['status'] === 'sent') {
+            $providerMsgId = isset($validated['provider_message_id']) ? trim((string) $validated['provider_message_id']) : '';
+            $updates = [];
+
+            if ($providerMsgId !== '') {
+                $updates['sms_provider_message_id'] = $providerMsgId;
+            }
+
+            // عدم خفض الحالة إذا سبق الـ Webhook وحدّثها إلى delivered
+            if ($parcel->sms_status !== 'delivered') {
+                $updates['sms_status'] = 'sent';
+                $updates['sms_failure_reason'] = null;
+            }
+
+            if (! empty($updates)) {
+                $parcel->update($updates);
+            }
+
+            return response()->json([
+                'success'       => true,
+                'fallback_used' => false,
+                'sms_status'    => $parcel->sms_status,
+                'message'       => 'تم تأكيد إرسال الرسالة محلياً عبر تطبيق تيار SMS.',
+            ]);
+        }
+
+        // 2. تعذر الوصول لتطبيق تيار SMS المحلي على الجوال
+        $fallbackToCloud = $request->boolean('fallback_to_cloud');
+        $hasCloudFallback = ! empty($office->httpsms_api_key) && ! empty($office->httpsms_from_phone);
+        $alreadySentOrDelivered = in_array($parcel->sms_status, ['sent', 'delivered'], true);
+
+        if ($fallbackToCloud && $hasCloudFallback && ! $alreadySentOrDelivered) {
+            $smsBody = ParcelArrivalNotificationService::composeArrivalSmsBody($parcel, $office);
+            $result = $smsService->send(
+                $parcel->recipient_phone,
+                $smsBody,
+                $office->httpsms_api_key,
+                $office->httpsms_from_phone
+            );
+
+            $cloudSuccess = ! empty($result['success']) || (is_bool($result) && $result);
+
+            if ($cloudSuccess) {
+                $parcel->update([
+                    'sms_status'         => 'pending',
+                    'sms_failure_reason' => null,
+                ]);
+
+                return response()->json([
+                    'success'       => true,
+                    'fallback_used' => true,
+                    'sms_status'    => 'pending',
+                    'message'       => 'تم التحويل التلقائي وإرسال الرسالة عبر البوابة السحابية الاحتياطية.',
+                ]);
+            }
+
+            $cloudFailMsg = 'تعذر الاتصال بتطبيق تيار SMS المحلي وكذلك بالبوابة السحابية الاحتياطية. يرجى التحقق من الشبكة وإعادة المحاولة.';
+            $parcel->update([
+                'sms_status'         => 'failed',
+                'sms_failure_reason' => $cloudFailMsg,
+            ]);
+
+            return response()->json([
+                'success'       => false,
+                'fallback_used' => true,
+                'sms_status'    => 'failed',
+                'message'       => $cloudFailMsg,
+            ]);
+        }
+
+        if (! $alreadySentOrDelivered) {
+            $localFailReason = 'تطبيق تيار SMS غير مشغّل على هذا الجوال. يرجى فتح التطبيق وتفعيل الخادم المحلي ثم إعادة الإرسال.';
+            $parcel->update([
+                'sms_status'         => 'failed',
+                'sms_failure_reason' => $localFailReason,
+            ]);
+        }
+
+        return response()->json([
+            'success'       => true,
+            'fallback_used' => false,
+            'sms_status'    => $parcel->sms_status,
+            'message'       => $parcel->sms_failure_reason ?? 'تم تحديث حالة الرسالة.',
         ]);
     }
 }

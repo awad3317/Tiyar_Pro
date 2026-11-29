@@ -179,6 +179,9 @@
                 if (!res.ok) {
                     throw new Error(data.message || `تعذر إرسال الدفعة (رمز: ${res.status})`);
                 }
+                if (Array.isArray(data.local_sms_queue) && data.local_sms_queue.length > 0 && window.TiyarLocalSms) {
+                    data.local_sms_summary = await window.TiyarLocalSms.dispatchLocalSmsQueue(data.local_sms_queue);
+                }
                 return data;
             },
 
@@ -374,6 +377,32 @@
                         this.isLoading = false;
                     }
                 }
+
+                // مزامنة إعدادات بوابة «تيار SMS» المحلية والاستماع لتحديثات الإرسال المحلي اللحظية
+                if (window.TiyarLocalSms) {
+                    window.TiyarLocalSms.syncConfig().catch(() => {});
+                }
+
+                window.addEventListener('tiyar-local-sms:parcel-updated', (ev) => {
+                    const d = ev.detail || {};
+                    if (!d.parcel_id) return;
+                    let touched = false;
+                    const nextList = this.parcels.map((p) => {
+                        if (String(p.id) === String(d.parcel_id)) {
+                            touched = true;
+                            return {
+                                ...p,
+                                sms_status: d.sms_status || p.sms_status,
+                                sms_failure_reason: d.sms_failure_reason ?? null,
+                                sms_provider_message_id: d.provider_message_id || p.sms_provider_message_id || null,
+                            };
+                        }
+                        return p;
+                    });
+                    if (touched) {
+                        this.parcels = this.sortParcels(nextList);
+                    }
+                });
 
                 // 6. مزامنة البيانات وتحديث القائمة في حال توفر اتصال
                 if (this.isOnline) {
@@ -704,14 +733,32 @@
                 this.sendingSmsId = parcel.id;
                 try {
                     const response = await ParcelApi.resendSms(parcel.id);
-                    // اعتبار الرسالة مرسلة تلقائياً وتصفير سبب الفشل (وإذا فشلت بالويب هوك ستعود كفاشلة)
-                    parcel.sms_status = 'sent';
-                    parcel.sms_failure_reason = null;
-                    if (window.MursalDB) {
-                        await window.MursalDB.put(window.MURSAL_STORES.parcels, parcel);
+
+                    // إذا كان المكتب مفعّلاً على بوابة «تيار SMS» المحلية، ننفذ الإرسال المحلي ونحدّث الحالة فوراً حسب النتيجة الفعلية
+                    if (response && response.local_sms?.required && window.TiyarLocalSms) {
+                        parcel.sms_status = 'pending';
+                        parcel.sms_failure_reason = null;
+                        const localRes = await window.TiyarLocalSms.dispatchLocalSms(response.local_sms);
+                        parcel.sms_status = localRes.sms_status || (localRes.ok ? 'sent' : 'failed');
+                        parcel.sms_failure_reason = localRes.ok ? null : (localRes.message || 'تعذر إرسال الرسالة محلياً.');
+                        if (localRes.provider_message_id) {
+                            parcel.sms_provider_message_id = localRes.provider_message_id;
+                        }
+                        if (window.MursalDB) {
+                            await window.MursalDB.put(window.MURSAL_STORES.parcels, parcel);
+                        }
+                        this.parcels = this.sortParcels(this.parcels);
+                        this.showFeedback(localRes.message || response.message || 'تمت معالجة طلب الإرسال المحلي.', !localRes.ok);
+                    } else {
+                        // مسار httpSMS السحابي الحالي بدون أي تغيير
+                        parcel.sms_status = 'sent';
+                        parcel.sms_failure_reason = null;
+                        if (window.MursalDB) {
+                            await window.MursalDB.put(window.MURSAL_STORES.parcels, parcel);
+                        }
+                        this.parcels = this.sortParcels(this.parcels);
+                        this.showFeedback(response.message || 'تم إعادة إرسال رسالة الـ SMS بنجاح!', false);
                     }
-                    this.parcels = this.sortParcels(this.parcels);
-                    this.showFeedback(response.message || 'تم إعادة إرسال رسالة الـ SMS بنجاح!', false);
 
                     setTimeout(async () => {
                         await this.checkSmsGatewayStatus();
@@ -957,6 +1004,38 @@
                             }
                         } else if (typeof this.refreshFromServer === 'function') {
                             this.refreshFromServer();
+                        }
+
+                        // تنفيذ الإرسال المحلي لتطبيق «تيار SMS» وتحديث الطرد في الواجهة و MursalDB فوراً حسب النتيجة
+                        if (data.local_sms?.required && window.TiyarLocalSms) {
+                            const localRes = await window.TiyarLocalSms.dispatchLocalSms(data.local_sms);
+                            const updatedStatus = localRes.sms_status || (localRes.ok ? 'sent' : 'failed');
+                            const updatedReason = localRes.ok ? null : (localRes.message || 'تعذر إرسال الرسالة محلياً.');
+
+                            const pIdx = this.parcels.findIndex((p) => String(p.id) === String(data.local_sms.parcel_id));
+                            if (pIdx !== -1) {
+                                const nextParcel = {
+                                    ...this.parcels[pIdx],
+                                    sms_status: updatedStatus,
+                                    sms_failure_reason: updatedReason,
+                                    sms_provider_message_id: localRes.provider_message_id || this.parcels[pIdx].sms_provider_message_id || null,
+                                };
+                                this.parcels[pIdx] = nextParcel;
+                                this.parcels = this.sortParcels(this.parcels);
+                                if (window.MursalDB) {
+                                    await window.MursalDB.put(window.MURSAL_STORES.parcels, nextParcel).catch(() => {});
+                                }
+                            }
+
+                            const qIdx = this.streamingQueue.findIndex((item) => item.id === entry.id);
+                            if (qIdx !== -1) {
+                                this.streamingQueue[qIdx].smsSent = Boolean(localRes.ok);
+                                this.streamingQueue = [...this.streamingQueue];
+                            }
+
+                            if (!localRes.ok) {
+                                this.showFeedback(localRes.message, true);
+                            }
                         }
                     }
 
@@ -1460,6 +1539,47 @@
 
                 try {
                     const res = await ParcelApi.confirmSmsRecharge();
+
+                    // مسار بوابة «تيار SMS» المحلية: معالجة طابور local_sms_queue تسلسلياً وتحديث الواجهة و MursalDB فوراً
+                    if (Array.isArray(res.local_sms_queue) && res.local_sms_queue.length > 0 && window.TiyarLocalSms) {
+                        this.smsGateway.outOfBalance = false;
+                        this.smsGateway.showDialog = false;
+                        this.showFeedback(res.message || 'جاري إعادة إرسال رسائل اليوم عبر تطبيق تيار SMS...', 'info');
+
+                        const queuedIds = new Set(res.local_sms_queue.map((q) => String(q.parcel_id)));
+                        for (let i = 0; i < this.parcels.length; i++) {
+                            const p = this.parcels[i];
+                            if (queuedIds.has(String(p.id))) {
+                                p.sms_status = 'pending';
+                                p.sms_failure_reason = null;
+                                if (window.MursalDB) {
+                                    await window.MursalDB.put(window.MURSAL_STORES.parcels, p).catch(() => {});
+                                }
+                            }
+                        }
+                        this.parcels = this.sortParcels(this.parcels);
+
+                        const summary = await window.TiyarLocalSms.dispatchLocalSmsQueue(res.local_sms_queue);
+                        this.smsGateway.isRecharging = false;
+
+                        if (summary.failedCount > 0) {
+                            this.showFeedback(
+                                `تم إرسال ${summary.successCount} رسالة وتعذّر ${summary.failedCount} — تأكد من تشغيل تطبيق تيار SMS ورصيد الشريحة.`,
+                                'warning'
+                            );
+                        } else {
+                            this.showFeedback(`تمت إعادة إرسال رسائل ${summary.successCount} طرد عبر تطبيق تيار SMS بنجاح!`, false);
+                        }
+
+                        setTimeout(async () => {
+                            await this.checkSmsGatewayStatus();
+                            if (typeof this.refreshFromServer === 'function') {
+                                await this.refreshFromServer();
+                            }
+                        }, 6000);
+                        return;
+                    }
+
                     // إخفاء الشريط الأحمر فوراً واعتبار طرود اليوم الفاشلة مرسلة (وإن فشلت بسبب الرصيد سيعيدها الويب هوك ويظهر الشريط مجدداً)
                     this.smsGateway.outOfBalance = false;
                     this.smsGateway.showDialog = false;

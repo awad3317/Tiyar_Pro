@@ -875,7 +875,7 @@ class ShipmentController extends Controller
                 default    => 'SMS + واتساب',
             };
 
-            return response()->json([
+            $jsonResponse = [
                 'ok'                      => true,
                 'message'                 => "تم استلام سند #{$result['outgoing_parcel']->receipt_number} وإرسال إشعار ({$channelLabel}).",
                 'parcel_id'               => $result['outgoing_parcel']->id,
@@ -884,7 +884,18 @@ class ShipmentController extends Controller
                 'remaining_in_shipment'   => $result['remaining_in_shipment'],
                 'pending_shipments_count' => $result['pending_shipments_count'],
                 'shipment_status'         => $result['shipment_status'],
-            ]);
+            ];
+
+            if (
+                ! empty($result['incoming_parcel'])
+                && $office->hasLocalSmsConfigured()
+                && in_array($channel, ['sms', 'both'], true)
+                && ! \Illuminate\Support\Facades\Cache::has("sms_out_of_balance_office_{$office->id}")
+            ) {
+                $jsonResponse['local_sms'] = \App\Services\ParcelArrivalNotificationService::buildLocalSmsPayload($result['incoming_parcel'], $office, true);
+            }
+
+            return response()->json($jsonResponse);
         } catch (DomainException $e) {
             return response()->json([
                 'ok'      => false,

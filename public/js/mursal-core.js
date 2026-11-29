@@ -863,8 +863,9 @@
                             const isNonRetryable = (res.status === 400 || res.status === 422 || (method === 'PUT' && res.status === 404));
 
                             if (res.ok || isDeleteAlreadyDone) {
+                                const resData = res.ok ? await res.json().catch(() => ({})) : {};
+
                                 if (res.ok && item.payload?._transit_parcel_id) {
-                                    const resData = await res.json().catch(() => ({}));
                                     const tempId = 'temp-transit-' + String(item.payload._transit_parcel_id);
                                     await MursalDB.delete(STORES.parcels, tempId).catch(() => {});
 
@@ -891,6 +892,16 @@
                                         }
                                     }
                                 }
+
+                                // تنفيذ الإرسال المحلي لتطبيق «تيار SMS» عند مزامنة طرود أُضيفت أوفلاين
+                                if (res.ok && window.TiyarLocalSms) {
+                                    if (resData?.local_sms?.required) {
+                                        await window.TiyarLocalSms.dispatchLocalSms(resData.local_sms).catch(() => {});
+                                    } else if (Array.isArray(resData?.local_sms_queue) && resData.local_sms_queue.length > 0) {
+                                        await window.TiyarLocalSms.dispatchLocalSmsQueue(resData.local_sms_queue).catch(() => {});
+                                    }
+                                }
+
                                 await MursalDB.delete(STORES.queue, item.seq);
                             } else if (isNonRetryable) {
                                 // خطأ في البيانات لا يمكن حله بإعادة المحاولة: نحذفه من الطابور حتى لا يعلق
@@ -1199,10 +1210,29 @@
                                 },
                                 body: JSON.stringify(payload)
                             });
+                            const data = await res.json().catch(() => ({}));
                             if (!res.ok) {
-                                const data = await res.json().catch(() => ({}));
                                 throw new Error(data.message || `تعذر الإرسال (رمز: ${res.status})`);
                             }
+
+                            if (Array.isArray(data.local_sms_queue) && data.local_sms_queue.length > 0 && window.TiyarLocalSms) {
+                                const queueSummary = await window.TiyarLocalSms.dispatchLocalSmsQueue(data.local_sms_queue);
+                                if (typeof this.refreshFromServer === 'function') {
+                                    await this.refreshFromServer();
+                                }
+                                this.quickSms.successCount = count;
+                                this.quickSms.step = 'report';
+                                if (queueSummary.failedCount > 0) {
+                                    this.showFeedback(
+                                        `تم حفظ ${count} طرد — أُرسل ${queueSummary.successCount} وتعذّر ${queueSummary.failedCount} (تأكد من تشغيل تطبيق تيار SMS).`,
+                                        'warning'
+                                    );
+                                } else {
+                                    this.showFeedback(`تم تسجيل وإرسال رسائل ${queueSummary.successCount} طرد عبر تيار SMS بنجاح!`, false);
+                                }
+                                return;
+                            }
+
                             if (typeof this.refreshFromServer === 'function') {
                                 await this.refreshFromServer();
                             }
@@ -1241,6 +1271,11 @@
                     await window.MursalDB.open();
                     // قراءة حالة الطابور فور فتح أي صفحة
                     this.syncQueue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
+                }
+
+                // مزامنة إعدادات بوابة «تيار SMS» المحلية بالخلفية عند فتح صفحة المكتب
+                if (window.TiyarLocalSms) {
+                    window.TiyarLocalSms.syncConfig().catch(() => {});
                 }
 
                 this.watchConnection(() => this.syncData());
@@ -1353,6 +1388,23 @@
                         }
                         
                         this.streamingQueue = [...this.streamingQueue];
+                    }
+
+                    if (response.ok && data.parcel && window.MursalDB) {
+                        await window.MursalDB.put(window.MURSAL_STORES.parcels, data.parcel).catch(() => {});
+                    }
+
+                    // إرسال محلي مباشر عبر تطبيق «تيار SMS» إذا تطلب الرد ذلك
+                    if (response.ok && data.local_sms?.required && window.TiyarLocalSms) {
+                        const localRes = await window.TiyarLocalSms.dispatchLocalSms(data.local_sms);
+                        const idxAfter = this.streamingQueue.findIndex(item => item.id === entry.id);
+                        if (idxAfter !== -1) {
+                            this.streamingQueue[idxAfter].smsSent = Boolean(localRes.ok);
+                            this.streamingQueue = [...this.streamingQueue];
+                        }
+                        if (!localRes.ok) {
+                            this.showFeedback(localRes.message, true);
+                        }
                     }
 
                     // تحديث جدول الطرود بالصفحة إن وُجد

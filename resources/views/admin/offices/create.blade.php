@@ -88,19 +88,87 @@
             </div>
         </div>
 
-        <!-- 2. إعدادات وقالب رسائل الـ SMS (httpSMS) -->
-        <div class="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/90 shadow-xs space-y-6">
+        <!-- 2. إعدادات وقالب رسائل الـ SMS (تيار SMS المحلي / httpSMS) -->
+        <div class="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/90 shadow-xs space-y-6"
+             x-data="{ smsProvider: @js(old('sms_provider', 'httpsms')) }">
             <div class="flex items-center gap-3 pb-4 border-b border-slate-100">
                 <div class="w-10 h-10 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center font-bold">
                     <span class="material-symbols-outlined text-xl">sms</span>
                 </div>
                 <div>
-                    <h3 class="text-base font-extrabold text-slate-900">إعدادات بوابة رسائل الـ SMS (httpSMS)</h3>
-                    <p class="text-xs text-slate-500">رقم شريحة الإرسال والـ API Key الخاص ببوابة httpSMS</p>
+                    <h3 class="text-base font-extrabold text-slate-900">إعدادات بوابة رسائل الـ SMS</h3>
+                    <p class="text-xs text-slate-500">اختر مزوّد الإرسال الأساسي للمكتب (سحابي عبر httpSMS أو محلي مباشر عبر تطبيق تيار SMS)</p>
                 </div>
             </div>
 
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <!-- اختيار مزود الـ SMS -->
+            <div class="space-y-2.5">
+                <label class="block text-xs font-bold text-slate-700">مزوّد إرسال رسائل الـ SMS المعتمد</label>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <label class="flex items-start gap-3 p-4 rounded-2xl border cursor-pointer transition-all"
+                           :class="smsProvider === 'httpsms' ? 'bg-sky-50/70 border-sky-400 ring-1 ring-sky-200' : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100/70'">
+                        <input type="radio" name="sms_provider" value="httpsms" x-model="smsProvider"
+                               class="mt-1 w-4 h-4 text-sky-600 focus:ring-sky-500 border-slate-300">
+                        <div>
+                            <span class="text-xs font-extrabold text-slate-900 block">بوابة httpSMS السحابية (الافتراضي)</span>
+                            <span class="text-[11px] text-slate-500 leading-relaxed">الإرسال عبر السيرفر إلى تطبيق httpSMS المرتبط بشريحة المكتب.</span>
+                        </div>
+                    </label>
+
+                    <label class="flex items-start gap-3 p-4 rounded-2xl border cursor-pointer transition-all"
+                           :class="smsProvider === 'tiyar_local' ? 'bg-amber-50/70 border-amber-400 ring-1 ring-amber-200' : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100/70'">
+                        <input type="radio" name="sms_provider" value="tiyar_local" x-model="smsProvider"
+                               class="mt-1 w-4 h-4 text-amber-600 focus:ring-amber-500 border-slate-300">
+                        <div>
+                            <span class="text-xs font-extrabold text-slate-900 block">تطبيق تيار SMS المحلي (من جوال المكتب)</span>
+                            <span class="text-[11px] text-slate-500 leading-relaxed">إرسال محلي فوري مباشر من الـ PWA إلى تطبيق SMSGate على نفس الجوال.</span>
+                        </div>
+                    </label>
+                </div>
+            </div>
+
+            <!-- إعدادات تطبيق تيار SMS المحلي -->
+            <div x-show="smsProvider === 'tiyar_local'" x-cloak
+                 class="p-5 rounded-2xl bg-amber-50/50 border border-amber-200/80 space-y-4">
+                <div class="flex items-center gap-2">
+                    <span class="material-symbols-outlined text-lg text-amber-600">smartphone</span>
+                    <h4 class="text-xs font-extrabold text-amber-950">بيانات الاتصال المحلي بتطبيق تيار SMS (SMSGate)</h4>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1.5">اسم المستخدم المحلي</label>
+                        <input type="text" name="local_sms_username" value="{{ old('local_sms_username', 'sms') }}" dir="ltr"
+                               placeholder="sms"
+                               class="w-full bg-white border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs font-mono font-semibold text-slate-800 focus:outline-none focus:border-secondary">
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1.5">كلمة المرور المحلية</label>
+                        <input type="password" name="local_sms_password" value="{{ old('local_sms_password') }}" dir="ltr" autocomplete="new-password"
+                               placeholder="كلمة مرور التطبيق..."
+                               class="w-full bg-white border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs font-mono font-semibold text-slate-800 focus:outline-none focus:border-secondary">
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1.5">الشريحة المعتمدة للإرسال</label>
+                        <select name="local_sms_sim"
+                                class="w-full bg-white border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs font-bold text-slate-800 focus:outline-none focus:border-secondary">
+                            <option value="1" {{ (int) old('local_sms_sim', 1) === 1 ? 'selected' : '' }}>الشريحة 1 (SIM 1)</option>
+                            <option value="2" {{ (int) old('local_sms_sim', 1) === 2 ? 'selected' : '' }}>الشريحة 2 (SIM 2)</option>
+                        </select>
+                    </div>
+                </div>
+                <p class="text-[11px] text-amber-800 font-semibold">
+                    سيتم توليد رابط الـ Webhook ومفتاح التوقيع السري تلقائياً فور إنشاء المكتب لعرضهما في صفحة التعديل.
+                </p>
+            </div>
+
+            <!-- إعدادات httpSMS (تعمل كبوابة أساسية أو كخطة احتياطية Fallback) -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-slate-100">
+                <div class="md:col-span-2" x-show="smsProvider === 'tiyar_local'" x-cloak>
+                    <p class="text-[11px] font-bold text-slate-500">إعدادات httpSMS السحابية (تبقى محفوظة كخطة احتياطية عند الحاجة):</p>
+                </div>
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-2">رقم الشريحة الراسلة (مع مفتاح الدولة) <span class="text-rose-500">*</span></label>
                     <input type="text" name="httpsms_from_phone" value="{{ old('httpsms_from_phone', '+967') }}" required dir="ltr"

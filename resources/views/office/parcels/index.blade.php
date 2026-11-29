@@ -35,6 +35,9 @@
     <!-- تنبيه نفاد باقة الـ SMS والشريط التذكيري -->
     @include('office.parcels.partials.sms-balance-modal')
 
+    <!-- شريط حالة بوابة تيار SMS المحلية (يظهر فقط لمكاتب tiyar_local) -->
+    @include('office.parcels.partials.tiyar-local-sms-bar')
+
     <!-- 1. تبويبات التصفية للجوال (< 1024px — مطابقة للأصل 100%) -->
     <nav class="flex lg:hidden border-b border-slate-100 bg-white sticky top-[125px] z-20 text-xs font-bold text-center">
         <template x-for="tab in filters" :key="tab.key">

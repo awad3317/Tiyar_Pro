@@ -229,18 +229,28 @@ class IncomingTransitParcelController extends Controller
 
                 $pendingShipmentsCount = ShipmentService::countPendingReceivedShipments($office);
 
+                $jsonResponse = [
+                    'ok'                      => true,
+                    'message'                 => $successMessage,
+                    'parcel_id'               => $outgoingParcel->id,
+                    'incoming_id'             => $incomingParcel->id,
+                    'remaining_count'         => $remainingCount,
+                    'pending_shipments_count' => $pendingShipmentsCount,
+                    'shipment_id'             => $outgoingParcel->shipment_id,
+                    'shipment_number'         => $shipmentNumber,
+                    'shipment_remaining'      => $shipmentRemaining,
+                ];
+
+                if (
+                    $office->hasLocalSmsConfigured()
+                    && in_array($channel, ['sms', 'both'], true)
+                    && ! \Illuminate\Support\Facades\Cache::has("sms_out_of_balance_office_{$office->id}")
+                ) {
+                    $jsonResponse['local_sms'] = \App\Services\ParcelArrivalNotificationService::buildLocalSmsPayload($incomingParcel, $office, true);
+                }
+
                 return response()
-                    ->json([
-                        'ok'                      => true,
-                        'message'                 => $successMessage,
-                        'parcel_id'               => $outgoingParcel->id,
-                        'incoming_id'             => $incomingParcel->id,
-                        'remaining_count'         => $remainingCount,
-                        'pending_shipments_count' => $pendingShipmentsCount,
-                        'shipment_id'             => $outgoingParcel->shipment_id,
-                        'shipment_number'         => $shipmentNumber,
-                        'shipment_remaining'      => $shipmentRemaining,
-                    ])
+                    ->json($jsonResponse)
                     ->withHeaders(self::NO_CACHE_HEADERS);
             }
 

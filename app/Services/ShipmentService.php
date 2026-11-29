@@ -596,6 +596,7 @@ class ShipmentService
 
         return [
             'outgoing_parcel'         => $parcel,
+            'incoming_parcel'         => $incomingParcel,
             'incoming_parcel_id'      => $incomingParcel->id,
             'remaining_in_shipment'   => $remainingInShipment,
             'pending_shipments_count' => $pendingShipmentsCount,

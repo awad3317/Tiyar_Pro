@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mursal-pwa-v40';
+const CACHE_NAME = 'mursal-pwa-v41';
 
 const GOOGLE_FONTS_CSS = 'https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&display=swap';
 
@@ -13,7 +13,8 @@ const ASSETS_TO_CACHE = [
     '/icons/icon-192.png',
     '/icons/icon-512.png',
     '/js/tailwind.js',
-    '/js/mursal-core.js?v=23',
+    '/js/mursal-core.js?v=24',
+    '/js/tiyar-local-sms.js?v=1',
     '/js/shipment-manifest-print.js?v=24',
     '/js/html-to-image.min.js?v=27',
     '/js/receipt-image-share.js?v=27',
@@ -293,6 +294,7 @@ self.addEventListener('fetch', (event) => {
         (url.pathname.startsWith('/office/transit-parcels') && !isTransitParcelsAppShell) ||
         (url.pathname.startsWith('/office/shipments') && !isSentShipmentsAppShell) ||
         url.pathname.startsWith('/office/global-search') ||
+        url.pathname.startsWith('/office/local-sms') ||
         url.pathname.includes('/login') ||
         url.pathname.includes('/logout') ||
         url.pathname.includes('/api/') ||

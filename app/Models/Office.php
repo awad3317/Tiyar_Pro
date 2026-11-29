@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class Office extends Authenticatable
 {
@@ -16,6 +17,11 @@ class Office extends Authenticatable
 
     /** @var array<string, mixed>|null */
     protected ?array $runtimeProfileCache = null;
+
+    protected $attributes = [
+        'sms_provider'  => 'httpsms',
+        'local_sms_sim' => 1,
+    ];
 
     protected $fillable = [
         'name',
@@ -26,6 +32,11 @@ class Office extends Authenticatable
         'password',
         'httpsms_from_phone',
         'httpsms_api_key',
+        'sms_provider',
+        'local_sms_username',
+        'local_sms_password',
+        'local_sms_sim',
+        'local_sms_webhook_secret',
         'sms_template',
         'delivery_sms_template',
         'whatsapp_base_url',
@@ -43,15 +54,19 @@ class Office extends Authenticatable
         'password',
         'remember_token',
         'httpsms_api_key',
+        'local_sms_password',
+        'local_sms_webhook_secret',
         'whatsapp_api_key',
     ];
 
     protected function casts(): array
     {
         return [
-            'password' => 'hashed',
-            'is_active' => 'boolean',
-            'send_daily_report' => 'boolean',
+            'password'           => 'hashed',
+            'is_active'          => 'boolean',
+            'send_daily_report'  => 'boolean',
+            'local_sms_password' => 'encrypted',
+            'local_sms_sim'      => 'integer',
         ];
     }
 
@@ -76,6 +91,30 @@ class Office extends Authenticatable
     public function hasWhatsAppConfigured(): bool
     {
         return !empty($this->whatsapp_base_url) && !empty($this->whatsapp_api_key);
+    }
+
+    public function usesLocalSms(): bool
+    {
+        return $this->sms_provider === 'tiyar_local';
+    }
+
+    public function hasLocalSmsConfigured(): bool
+    {
+        return $this->usesLocalSms()
+            && !empty($this->local_sms_username)
+            && !empty($this->local_sms_password);
+    }
+
+    public function ensureLocalSmsWebhookSecret(): string
+    {
+        if (empty($this->local_sms_webhook_secret)) {
+            $this->local_sms_webhook_secret = Str::random(40);
+            if ($this->exists) {
+                $this->saveQuietly();
+            }
+        }
+
+        return (string) $this->local_sms_webhook_secret;
     }
 
     public function profile(): HasOne

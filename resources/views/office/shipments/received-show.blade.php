@@ -683,6 +683,14 @@
                             target.status = 'received';
                         }
 
+                        if (data.local_sms?.required && window.TiyarLocalSms) {
+                            window.TiyarLocalSms.dispatchLocalSms(data.local_sms).then((localRes) => {
+                                if (localRes && !localRes.ok && localRes.message) {
+                                    this.notifyToast(localRes.message, 'warning');
+                                }
+                            }).catch(() => {});
+                        }
+
                         this.beep('success');
                         const okMsg = data.message || 'تم الاستلام وإرسال الإشعار بنجاح.';
                         this.scanFeedback = {

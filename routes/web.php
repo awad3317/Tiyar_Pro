@@ -136,9 +136,11 @@ Route::prefix('office')->name('office.')->group(function () {
         Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
         Route::get('/global-search', GlobalSearchController::class)->name('global-search');
 
-        // حالة بوابة الرسائل النصية وإعادة الإرسال بعد الشحن
+        // حالة بوابة الرسائل النصية وإعادة الإرسال بعد الشحن + إعدادات وتأكيد بوابة تيار SMS المحلية
         Route::get('/sms-gateway/status', [ParcelController::class, 'getSmsGatewayStatus'])->name('sms_gateway.status');
         Route::post('/sms-gateway/confirm-recharge', [ParcelController::class, 'confirmRechargeAndRetryToday'])->name('sms_gateway.confirm_recharge');
+        Route::get('/local-sms/config', [ParcelController::class, 'getLocalSmsConfig'])->name('local-sms.config');
+        Route::post('/parcels/{parcel}/local-sms-result', [ParcelController::class, 'reportLocalSmsResult'])->name('parcels.local-sms-result');
 
         // صفحة العملاء المميزين (PWA)
         Route::get('/favorite-customers', [FavoriteCustomerController::class, 'page'])->name('favorite_customers.index');
@@ -344,11 +346,3 @@ Route::prefix('accountant')->name('accountant.')->group(function () {
     });
 });
 
-/*
-|--------------------------------------------------------------------------
-| صفحة اختبار مؤقتة ومستقلة لفحص الاتصال المحلي بتطبيق SMSGate من الـ PWA
-|--------------------------------------------------------------------------
-*/
-Route::get('/test-local-sms', fn () => view('test-local-sms'))
-    ->middleware('auth:office,web')
-    ->name('test.local_sms');

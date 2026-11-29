@@ -29,6 +29,7 @@ class Parcel extends Model
         'status',
         'sms_status',
         'sms_failure_reason',
+        'sms_provider_message_id',
         'delivered_at',
         'whatsapp_status',
         'whatsapp_scheduled_at',

@@ -700,19 +700,147 @@
         <!-- ========================================== -->
         <!-- التبويب 3: إعدادات وقالب الـ SMS          -->
         <!-- ========================================== -->
-        <div x-show="activeTab === 'sms'" x-cloak class="space-y-6">
+        @php
+            $tiyarWebhookUrl = route('webhooks.tiyar-sms', $office);
+            $hasSavedLocalPassword = !empty($office->local_sms_password);
+        @endphp
+        <div x-show="activeTab === 'sms'" x-cloak class="space-y-6"
+             x-data="{
+                 smsProvider: @js(old('sms_provider', $office->sms_provider ?: 'httpsms')),
+                 copiedKey: '',
+                 copyValue(val, key) {
+                     if (!val) return;
+                     navigator.clipboard?.writeText(val);
+                     this.copiedKey = key;
+                     setTimeout(() => { if (this.copiedKey === key) this.copiedKey = ''; }, 2000);
+                 }
+             }">
             <div class="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/90 shadow-xs space-y-6">
                 <div class="flex items-center gap-3 pb-3 border-b border-slate-100">
                     <div class="w-10 h-10 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center font-bold">
                         <span class="material-symbols-outlined text-xl">sms</span>
                     </div>
                     <div>
-                        <h3 class="text-base font-extrabold text-slate-900">إعدادات بوابة httpSMS وقالب الإشعار</h3>
-                        <p class="text-xs text-slate-500">التحكم بالشريحة والمفتاح البرمجي وصيغة الرسائل النصية</p>
+                        <h3 class="text-base font-extrabold text-slate-900">إعدادات بوابة الـ SMS وقالب الإشعار</h3>
+                        <p class="text-xs text-slate-500">اختر مزوّد الـ SMS الأساسي (httpSMS السحابي أو تطبيق تيار SMS المحلي) مع الاحتفاظ بالخطة الاحتياطية</p>
                     </div>
                 </div>
 
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <!-- 1. اختيار مزوّد الـ SMS -->
+                <div class="space-y-2.5">
+                    <label class="block text-xs font-bold text-slate-700">مزوّد إرسال رسائل الـ SMS المعتمد</label>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <label class="flex items-start gap-3 p-4 rounded-2xl border cursor-pointer transition-all"
+                               :class="smsProvider === 'httpsms' ? 'bg-sky-50/70 border-sky-400 ring-1 ring-sky-200' : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100/70'">
+                            <input type="radio" name="sms_provider" value="httpsms" x-model="smsProvider"
+                                   class="mt-1 w-4 h-4 text-sky-600 focus:ring-sky-500 border-slate-300">
+                            <div>
+                                <span class="text-xs font-extrabold text-slate-900 block">بوابة httpSMS السحابية (الافتراضي)</span>
+                                <span class="text-[11px] text-slate-500 leading-relaxed">الإرسال السحابي عبر خادم النظام إلى تطبيق httpSMS في جوال المكتب.</span>
+                            </div>
+                        </label>
+
+                        <label class="flex items-start gap-3 p-4 rounded-2xl border cursor-pointer transition-all"
+                               :class="smsProvider === 'tiyar_local' ? 'bg-amber-50/70 border-amber-400 ring-1 ring-amber-200' : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100/70'">
+                            <input type="radio" name="sms_provider" value="tiyar_local" x-model="smsProvider"
+                                   class="mt-1 w-4 h-4 text-amber-600 focus:ring-amber-500 border-slate-300">
+                            <div>
+                                <span class="text-xs font-extrabold text-slate-900 block">تطبيق تيار SMS المحلي (من جوال المكتب)</span>
+                                <span class="text-[11px] text-slate-500 leading-relaxed">إرسال محلي مباشر من الـ PWA إلى تطبيق تيار SMS (SMSGate) على نفس الهاتف.</span>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- 2. إعدادات تطبيق تيار SMS المحلي + بيانات الـ Webhook للقراءة فقط -->
+                <div x-show="smsProvider === 'tiyar_local'" x-cloak
+                     class="p-5 rounded-2xl bg-amber-50/50 border border-amber-200/80 space-y-5">
+                    <div class="flex items-center justify-between flex-wrap gap-2">
+                        <div class="flex items-center gap-2">
+                            <span class="material-symbols-outlined text-lg text-amber-600">smartphone</span>
+                            <h4 class="text-xs font-extrabold text-amber-950">إعدادات تطبيق تيار SMS المحلي (SMSGate)</h4>
+                        </div>
+                        @if($hasSavedLocalPassword)
+                            <span class="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                                كلمة المرور المحلية محفوظة ومشفّرة ✓
+                            </span>
+                        @endif
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-700 mb-1.5">اسم المستخدم المحلي</label>
+                            <input type="text" name="local_sms_username"
+                                   value="{{ old('local_sms_username', $office->local_sms_username ?: 'sms') }}"
+                                   dir="ltr"
+                                   placeholder="sms"
+                                   class="w-full bg-white border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs font-mono font-semibold text-slate-800 focus:outline-none focus:border-secondary">
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-bold text-slate-700 mb-1.5">
+                                كلمة المرور المحلية
+                                @if($hasSavedLocalPassword)
+                                    <span class="text-[10px] font-normal text-slate-500">(اتركه فارغاً للإبقاء عليها)</span>
+                                @endif
+                            </label>
+                            <input type="password" name="local_sms_password" value="" dir="ltr" autocomplete="new-password"
+                                   placeholder="{{ $hasSavedLocalPassword ? '•••••••• (محفوظة مسبقاً)' : 'أدخل كلمة مرور التطبيق...' }}"
+                                   class="w-full bg-white border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs font-mono font-semibold text-slate-800 focus:outline-none focus:border-secondary">
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-bold text-slate-700 mb-1.5">رقم الشريحة المعتمدة</label>
+                            <select name="local_sms_sim"
+                                    class="w-full bg-white border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs font-bold text-slate-800 focus:outline-none focus:border-secondary">
+                                <option value="1" {{ (int) old('local_sms_sim', $office->local_sms_sim ?: 1) === 1 ? 'selected' : '' }}>الشريحة 1 (SIM 1)</option>
+                                <option value="2" {{ (int) old('local_sms_sim', $office->local_sms_sim ?: 1) === 2 ? 'selected' : '' }}>الشريحة 2 (SIM 2)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- بيانات الـ Webhook للقراءة فقط -->
+                    <div class="pt-4 border-t border-amber-200/70 space-y-3">
+                        <div class="flex items-center gap-1.5">
+                            <span class="material-symbols-outlined text-base text-amber-700">webhook</span>
+                            <span class="text-xs font-extrabold text-amber-950">بيانات ربط الـ Webhook في تطبيق تيار SMS (للقراءة فقط)</span>
+                        </div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">رابط الـ Webhook (Webhook URL)</label>
+                                <div class="flex items-center gap-1.5">
+                                    <input type="text" readonly value="{{ $tiyarWebhookUrl }}" dir="ltr"
+                                           class="flex-1 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 text-[11px] font-mono font-bold text-slate-700 select-all outline-none">
+                                    <button type="button" @click="copyValue(@js($tiyarWebhookUrl), 'url')"
+                                            class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold shrink-0 transition-colors"
+                                            x-text="copiedKey === 'url' ? 'تم النسخ!' : 'نسخ'"></button>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">مفتاح التوقيع السري (Signing Secret)</label>
+                                <div class="flex items-center gap-1.5">
+                                    <input type="text" readonly
+                                           value="{{ $office->local_sms_webhook_secret ?: 'سيتم توليده تلقائياً عند حفظ الإعدادات' }}"
+                                           dir="ltr"
+                                           class="flex-1 bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 text-[11px] font-mono font-bold text-slate-700 select-all outline-none">
+                                    @if(!empty($office->local_sms_webhook_secret))
+                                        <button type="button" @click="copyValue(@js($office->local_sms_webhook_secret), 'secret')"
+                                                class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-[11px] font-bold shrink-0 transition-colors"
+                                                x-text="copiedKey === 'secret' ? 'تم النسخ!' : 'نسخ'"></button>
+                                    @endif
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3. إعدادات httpSMS (الأساسية أو الاحتياطية Fallback) وقوالب الرسائل -->
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-slate-100">
+                    <div class="md:col-span-2" x-show="smsProvider === 'tiyar_local'" x-cloak>
+                        <p class="text-[11px] font-bold text-slate-500">إعدادات بوابة httpSMS السحابية (محفوظة كخطة احتياطية Fallback عند الحاجة):</p>
+                    </div>
                     <div>
                         <label class="block text-xs font-bold text-slate-700 mb-2">رقم الشريحة الراسلة (مع مفتاح الدولة)</label>
                         <input type="text" name="httpsms_from_phone" value="{{ old('httpsms_from_phone', $office->httpsms_from_phone) }}" required dir="ltr"

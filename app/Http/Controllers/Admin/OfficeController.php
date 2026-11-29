@@ -123,6 +123,10 @@ class OfficeController extends Controller
             'password'                   => ['required', 'string', 'min:6'],
             'httpsms_from_phone'         => ['required', 'string', 'max:30'],
             'httpsms_api_key'            => ['nullable', 'string', 'max:255'],
+            'sms_provider'               => ['nullable', 'in:httpsms,tiyar_local'],
+            'local_sms_username'         => ['nullable', 'string', 'max:100'],
+            'local_sms_password'         => ['nullable', 'string', 'max:255'],
+            'local_sms_sim'              => ['nullable', 'integer', 'in:1,2'],
             'sms_template'               => ['nullable', 'string'],
             'delivery_sms_template'      => ['nullable', 'string'],
             'whatsapp_base_url'          => ['nullable', 'url'],
@@ -149,6 +153,14 @@ class OfficeController extends Controller
         $defaultSmsTemplate = "عميلنا العزيز،\nمكتب: {office} ({branch})\nتم استلام طردكم: {package}\nرقم السند: {receipt}\nيرجى التوجه للاستلام. شكراً لكم.";
         $defaultWaTemplate  = "السلام عليكم ورحمة الله وبركاته 🌸\nعميلنا العزيز {recipient}،\nيسرنا إشعاركم بوصول طردكم الجديد لدى *{office}* ({branch}).\n📦 نوع الطرد: {package}\n🔖 رقم السند: {receipt}\n📍 يرجى الحضور للاستلام خلال أوقات الدوام الرسمي.\nشكراً لتعاملكم معنا ✨";
 
+        $smsProvider = $validated['sms_provider'] ?? 'httpsms';
+        $localSmsUsername = trim((string) ($validated['local_sms_username'] ?? ''));
+        if ($smsProvider === 'tiyar_local' && $localSmsUsername === '') {
+            $localSmsUsername = 'sms';
+        }
+        $localSmsPassword = trim((string) ($validated['local_sms_password'] ?? ''));
+        $localSmsSim = isset($validated['local_sms_sim']) ? (int) $validated['local_sms_sim'] : 1;
+
         $office = Office::create([
             'name'                       => $validated['name'],
             'branch_name'                => $validated['branch_name'] ?? null,
@@ -158,6 +170,10 @@ class OfficeController extends Controller
             'password'                   => Hash::make($validated['password']),
             'httpsms_from_phone'         => $cleanSmsPhone,
             'httpsms_api_key'            => $validated['httpsms_api_key'] ?? '',
+            'sms_provider'               => $smsProvider,
+            'local_sms_username'         => $localSmsUsername !== '' ? $localSmsUsername : null,
+            'local_sms_password'         => $localSmsPassword !== '' ? $localSmsPassword : null,
+            'local_sms_sim'              => $localSmsSim,
             'sms_template'               => ($validated['sms_template'] ?? null) ?: $defaultSmsTemplate,
             'delivery_sms_template'      => $validated['delivery_sms_template'] ?? null,
             'whatsapp_base_url'          => ($validated['whatsapp_base_url'] ?? null) ?: config('whatsapp.base_url', 'http://195.35.24.73:4000'),
@@ -170,6 +186,10 @@ class OfficeController extends Controller
             'delivery_whatsapp_template' => $validated['delivery_whatsapp_template'] ?? null,
             'is_active'                  => $request->boolean('is_active', true),
         ]);
+
+        if ($office->usesLocalSms()) {
+            $office->ensureLocalSmsWebhookSecret();
+        }
 
         return redirect()->route('admin.offices.edit', $office)
             ->with('success', 'تم إنشاء المكتب بنجاح! يمكنك مراجعة وإدارة إعدادات الواتساب والـ SMS والهوية.');
@@ -242,6 +262,10 @@ class OfficeController extends Controller
             'send_daily_report'          => ['nullable', 'boolean'],
             'httpsms_from_phone'         => ['required', 'string', 'max:30'],
             'httpsms_api_key'            => ['nullable', 'string', 'max:255'],
+            'sms_provider'               => ['nullable', 'in:httpsms,tiyar_local'],
+            'local_sms_username'         => ['nullable', 'string', 'max:100'],
+            'local_sms_password'         => ['nullable', 'string', 'max:255'],
+            'local_sms_sim'              => ['nullable', 'integer', 'in:1,2'],
             'sms_template'               => ['nullable', 'string'],
             'delivery_sms_template'      => ['nullable', 'string'],
             'whatsapp_base_url'          => ['nullable', 'url'],
@@ -292,6 +316,14 @@ class OfficeController extends Controller
         $cleanManagerPhone = !empty($validated['manager_phone']) ? preg_replace('/[^0-9]/', '', $validated['manager_phone']) : null;
         $cleanSmsPhone = preg_replace('/[^0-9+]/', '', $validated['httpsms_from_phone']);
 
+        $smsProvider = $validated['sms_provider'] ?? $office->sms_provider ?? 'httpsms';
+        $localSmsUsername = array_key_exists('local_sms_username', $validated)
+            ? trim((string) ($validated['local_sms_username'] ?? ''))
+            : ($office->local_sms_username ?? '');
+        if ($smsProvider === 'tiyar_local' && $localSmsUsername === '') {
+            $localSmsUsername = 'sms';
+        }
+
         $updateData = [
             'name'                       => $validated['name'],
             'branch_name'                => $validated['branch_name'] ?? null,
@@ -300,6 +332,9 @@ class OfficeController extends Controller
             'send_daily_report'          => $request->boolean('send_daily_report'),
             'httpsms_from_phone'         => $cleanSmsPhone,
             'httpsms_api_key'            => $validated['httpsms_api_key'] ?? $office->httpsms_api_key,
+            'sms_provider'               => $smsProvider,
+            'local_sms_username'         => $localSmsUsername !== '' ? $localSmsUsername : null,
+            'local_sms_sim'              => isset($validated['local_sms_sim']) ? (int) $validated['local_sms_sim'] : ($office->local_sms_sim ?: 1),
             'sms_template'               => $validated['sms_template'] ?? $office->sms_template,
             'delivery_sms_template'      => array_key_exists('delivery_sms_template', $validated) ? $validated['delivery_sms_template'] : $office->delivery_sms_template,
             'whatsapp_base_url'          => $validated['whatsapp_base_url'] ?? $office->whatsapp_base_url,
@@ -313,7 +348,17 @@ class OfficeController extends Controller
             'is_active'                  => $request->boolean('is_active'),
         ];
 
+        // عدم مسح كلمة مرور تيار SMS المحفوظة إذا تُرك الحقل فارغاً عند التعديل
+        $newLocalPassword = trim((string) ($validated['local_sms_password'] ?? ''));
+        if ($newLocalPassword !== '') {
+            $updateData['local_sms_password'] = $newLocalPassword;
+        }
+
         $office->update($updateData);
+
+        if ($office->usesLocalSms()) {
+            $office->ensureLocalSmsWebhookSecret();
+        }
 
         if ($request->boolean('partner_links_submitted')) {
             $office->syncPartnerOffices($request->input('partner_office_ids', []));

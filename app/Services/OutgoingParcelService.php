@@ -542,7 +542,7 @@ class OutgoingParcelService
             }
         };
 
-        if ($afterResponse && ! app()->runningUnitTests()) {
+        if ($afterResponse && ! app()->runningUnitTests() && ! $receivingOffice->hasLocalSmsConfigured()) {
             dispatch($triggerNotification)->afterResponse();
 
             return $newParcel;
