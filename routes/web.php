@@ -343,3 +343,12 @@ Route::prefix('accountant')->name('accountant.')->group(function () {
         });
     });
 });
+
+/*
+|--------------------------------------------------------------------------
+| صفحة اختبار مؤقتة ومستقلة لفحص الاتصال المحلي بتطبيق SMSGate من الـ PWA
+|--------------------------------------------------------------------------
+*/
+Route::get('/test-local-sms', fn () => view('test-local-sms'))
+    ->middleware('auth:office,web')
+    ->name('test.local_sms');
