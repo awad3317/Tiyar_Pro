@@ -723,15 +723,56 @@
             async resendSms(parcel) {
                 if (this.sendingSmsId) return;
 
-                if (typeof window.requireOnlineAction === 'function') {
-                    if (!window.requireOnlineAction('يتطلب إرسال الـ SMS اتصالاً نشطاً بالإنترنت.')) return;
-                } else if (!this.isOnline) {
-                    this.showFeedback('يتطلب إرسال الـ SMS اتصالاً نشطاً بالإنترنت.', true);
-                    return;
+                const isLocalSmsMode = Boolean(window.TiyarLocalSms && window.TiyarLocalSms.isEnabled());
+
+                // لمكاتب httpSMS السحابية فقط: يتطلب الإرسال اتصالاً نشطاً بالإنترنت
+                if (!isLocalSmsMode) {
+                    if (typeof window.requireOnlineAction === 'function') {
+                        if (!window.requireOnlineAction('يتطلب إرسال الـ SMS اتصالاً نشطاً بالإنترنت.')) return;
+                    } else if (!this.isOnline) {
+                        this.showFeedback('يتطلب إرسال الـ SMS اتصالاً نشطاً بالإنترنت.', true);
+                        return;
+                    }
                 }
+
+                // مسار الإرسال المحلي المباشر 100% أوفلاين (بدون المرور بـ Laravel) لمكاتب tiyar_local
+                const sendResendOfflineLocally = async () => {
+                    const directRes = await window.TiyarLocalSms.sendOfflineParcelSms(parcel);
+                    if (directRes.ok) {
+                        parcel.sms_status = 'sent';
+                        parcel.sms_failure_reason = null;
+                        if (directRes.provider_message_id) {
+                            parcel.sms_provider_message_id = directRes.provider_message_id;
+                        }
+                        if (window.MursalDB) {
+                            await window.MursalDB.put(window.MURSAL_STORES.parcels, parcel).catch(() => {});
+                        }
+                        await window.TiyarLocalSms.enqueueDeferredLocalResult(parcel.id, directRes.provider_message_id);
+                        if (window.MursalDB) {
+                            this.syncQueue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
+                            this.recomputePendingIds();
+                        }
+                        this.parcels = this.sortParcels(this.parcels);
+                        this.showFeedback(directRes.message || 'تم إرسال رسالة الـ SMS محلياً من شريحة الجوال بنجاح!', false);
+                    } else {
+                        parcel.sms_status = 'failed';
+                        parcel.sms_failure_reason = directRes.message || 'تعذر الإرسال المحلي عبر تطبيق تيار SMS.';
+                        if (window.MursalDB) {
+                            await window.MursalDB.put(window.MURSAL_STORES.parcels, parcel).catch(() => {});
+                        }
+                        this.parcels = this.sortParcels(this.parcels);
+                        this.showFeedback(directRes.message || 'تعذر إرسال رسالة الـ SMS محلياً.', true);
+                    }
+                };
 
                 this.sendingSmsId = parcel.id;
                 try {
+                    // إذا كان الإنترنت مقطوعاً أو الطرد مؤقتاً أوفلاين والمكتب على tiyar_local، نرسل فوراً عبر 127.0.0.1:8080
+                    if (isLocalSmsMode && (!navigator.onLine || !this.isOnline || String(parcel.id || '').startsWith('temp-'))) {
+                        await sendResendOfflineLocally();
+                        return;
+                    }
+
                     const response = await ParcelApi.resendSms(parcel.id);
 
                     // إذا كان المكتب مفعّلاً على بوابة «تيار SMS» المحلية، ننفذ الإرسال المحلي ونحدّث الحالة فوراً حسب النتيجة الفعلية
@@ -767,6 +808,12 @@
                         }
                     }, 7000);
                 } catch (err) {
+                    // عند تعذر الوصول لـ Laravel (انقطاع الشبكة المفاجئ / Lie-Fi) في وضع tiyar_local، نرسل الرسالة محلياً فوراً
+                    if (isLocalSmsMode && !err.status) {
+                        await sendResendOfflineLocally();
+                        return;
+                    }
+
                     if (err.data && err.data.sms_out_of_balance) {
                         this.handleSmsOutOfBalance(err.data.sms_status_data);
                     }
@@ -1052,6 +1099,9 @@
 
             async handleOfflineSingleDispatch(entry, payload) {
                 const tempId = 'temp-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6);
+                const wantsSms = payload.channel === 'sms' || payload.channel === 'both';
+                const isLocalSmsMode = Boolean(wantsSms && window.TiyarLocalSms && window.TiyarLocalSms.isEnabled());
+
                 const localParcel = {
                     id: tempId,
                     recipient_phone: entry.phone,
@@ -1061,9 +1111,26 @@
                     source_region: payload.source_region || null,
                     slot_number: payload.slot_number || null,
                     status: 'in_office',
+                    sms_status: isLocalSmsMode ? 'pending' : null,
+                    sms_failure_reason: null,
+                    sms_provider_message_id: null,
                     created_at: new Date().toISOString(),
                     is_local_temp: true,
                 };
+
+                // في مكاتب tiyar_local نرسل الـ SMS فوراً من شريحة الجوال عبر 127.0.0.1:8080 حتى بدون إنترنت 100%
+                let localSmsResult = null;
+                if (isLocalSmsMode) {
+                    localSmsResult = await window.TiyarLocalSms.sendOfflineParcelSms(localParcel);
+                    if (localSmsResult.ok) {
+                        localParcel.sms_status = 'sent';
+                        localParcel.sms_failure_reason = null;
+                        localParcel.sms_provider_message_id = localSmsResult.provider_message_id || null;
+                    } else {
+                        localParcel.sms_status = 'failed';
+                        localParcel.sms_failure_reason = localSmsResult.message || 'تطبيق تيار SMS غير مشغّل على هذا الجوال.';
+                    }
+                }
 
                 // 1. الحفظ في IndexedDB (MursalDB)
                 if (window.MursalDB) {
@@ -1071,16 +1138,24 @@
                 }
 
                 // 2. الإضافة إلى قائمة الطرود المعروضة فوراً
-                this.parcels = [localParcel, ...this.parcels];
+                this.parcels = this.sortParcels([localParcel, ...this.parcels]);
                 this.recomputeStatusCounts();
                 this.$nextTick(() => this.refreshScrollObserver());
 
-                // 3. الإضافة إلى طابور المزامنة MursalSync
+                // 3. الإضافة إلى طابور المزامنة MursalSync (مع تمرير already_sent_locally عند نجاح الإرسال المحلي لمنع التكرار)
                 if (window.MursalSync) {
                     const url = (typeof ROUTES !== 'undefined' && ROUTES.quickSendSingle) 
                                 ? ROUTES.quickSendSingle 
                                 : '/office/parcels/quick-send-single';
-                    await window.MursalSync.enqueue(url, payload);
+                    const syncPayload = {
+                        ...payload,
+                        _temp_parcel_id: tempId,
+                    };
+                    if (localSmsResult && localSmsResult.ok) {
+                        syncPayload.already_sent_locally = true;
+                        syncPayload.sms_provider_message_id = localSmsResult.provider_message_id || null;
+                    }
+                    await window.MursalSync.enqueue(url, syncPayload);
                     this.syncQueue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
                     this.recomputePendingIds();
                 }
@@ -1089,8 +1164,15 @@
                 const targetIndex = this.streamingQueue.findIndex(item => item.id === entry.id);
                 if (targetIndex !== -1) {
                     this.streamingQueue[targetIndex].status = 'success';
-                    this.streamingQueue[targetIndex].message = 'تم الحفظ محلياً (بانتظار المزامنة)';
+                    this.streamingQueue[targetIndex].smsSent = Boolean(localSmsResult?.ok);
+                    this.streamingQueue[targetIndex].message = localSmsResult?.ok
+                        ? 'تم الحفظ وإرسال SMS محلياً (بدون إنترنت)'
+                        : 'تم الحفظ محلياً (بانتظار المزامنة)';
                     this.streamingQueue = [...this.streamingQueue];
+                }
+
+                if (isLocalSmsMode && localSmsResult && !localSmsResult.ok) {
+                    this.showFeedback(localSmsResult.message, true);
                 }
             },
 
@@ -1244,18 +1326,35 @@
 
                     // دمج التعديلات المعلقة محلياً مع بيانات السيرفر لضمان عدم اختفاء التعديلات
                     const pendingMap = new Map();
+                    const pendingLocalSmsSentMap = new Map();
                     const pendingLocalSnapshots = [];
                     pendingUpdates.forEach((item) => {
                         if (item.payload?._local_incoming_snapshot) {
                             pendingLocalSnapshots.push(item.payload._local_incoming_snapshot);
+                        }
+                        const smsResMatch = String(item.endpoint || '').match(/\/office\/parcels\/([^/?#]+)\/local-sms-result/i);
+                        if (smsResMatch && smsResMatch[1] && item.payload?.status === 'sent') {
+                            pendingLocalSmsSentMap.set(decodeURIComponent(smsResMatch[1]), item.payload.provider_message_id || null);
                         }
                         const updates = item.payload?.updates || [];
                         updates.forEach((u) => pendingMap.set(u.id, u));
                     });
 
                     const merged = serverParcels.map((p) => {
+                        let nextP = p;
                         const local = pendingMap.get(p.id);
-                        return local ? { ...p, status: local.status, delivered_at: local.delivered_at } : p;
+                        if (local) {
+                            nextP = { ...nextP, status: local.status, delivered_at: local.delivered_at };
+                        }
+                        if (pendingLocalSmsSentMap.has(String(p.id)) && nextP.sms_status !== 'delivered') {
+                            nextP = {
+                                ...nextP,
+                                sms_status: 'sent',
+                                sms_failure_reason: null,
+                                sms_provider_message_id: pendingLocalSmsSentMap.get(String(p.id)) || nextP.sms_provider_message_id || null,
+                            };
+                        }
+                        return nextP;
                     });
                     pendingLocalSnapshots.forEach((snap) => {
                         const local = pendingMap.get(snap.id);
@@ -1338,6 +1437,14 @@
                     const transitId = queue[i].payload?._transit_parcel_id;
                     if (transitId) {
                         map['temp-transit-' + transitId] = true;
+                    }
+                    const tempParcelId = queue[i].payload?._temp_parcel_id;
+                    if (tempParcelId) {
+                        map[tempParcelId] = true;
+                    }
+                    const smsResMatch = String(queue[i].endpoint || '').match(/\/office\/parcels\/([^/?#]+)\/local-sms-result/i);
+                    if (smsResMatch && smsResMatch[1]) {
+                        map[decodeURIComponent(smsResMatch[1])] = true;
                     }
                     const updates = queue[i].payload?.updates || [];
                     for (let j = 0; j < updates.length; j++) {

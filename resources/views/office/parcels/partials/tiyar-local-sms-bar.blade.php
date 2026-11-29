@@ -10,6 +10,7 @@
         enabled: {{ $initialLocalSmsEnabled ? 'true' : 'false' }},
         checking: {{ $initialLocalSmsEnabled ? 'true' : 'false' }},
         connected: false,
+        healthReason: '',
         linkingWebhooks: false,
         webhooksLinked: false,
         simNumber: {{ $initialSimNumber }},
@@ -28,14 +29,16 @@
                     const lastHealth = window.TiyarLocalSms?.getLastHealth?.();
                     if (typeof lastHealth === 'boolean') {
                         this.connected = lastHealth;
+                        this.healthReason = window.TiyarLocalSms?.getLastHealthReason?.() || '';
                         this.checking = false;
                     } else {
-                        this.recheckHealth();
+                        this.recheckHealth(false);
                     }
                 } else {
                     this.enabled = false;
                     this.checking = false;
                     this.connected = false;
+                    this.healthReason = '';
                     this.manualSecretBox = false;
                 }
             };
@@ -44,7 +47,7 @@
             if (cached) {
                 applyCfg(cached);
             } else if (this.enabled && window.TiyarLocalSms) {
-                this.recheckHealth();
+                this.recheckHealth(false);
             }
 
             window.addEventListener('tiyar-local-sms:config', (ev) => {
@@ -59,6 +62,7 @@
             window.addEventListener('tiyar-local-sms:health', (ev) => {
                 const detail = ev.detail || {};
                 this.connected = Boolean(detail.connected);
+                this.healthReason = detail.connected ? '' : String(detail.reason || '');
                 this.checking = false;
             });
 
@@ -69,11 +73,27 @@
             });
         },
 
-        async recheckHealth() {
+        async recheckHealth(manual = false) {
             if (!window.TiyarLocalSms || !this.enabled) return;
             this.checking = true;
             try {
-                this.connected = await window.TiyarLocalSms.checkHealth(1500);
+                if (manual && navigator.onLine) {
+                    await window.TiyarLocalSms.syncConfig({ force: true }).catch(() => {});
+                }
+                const ok = await window.TiyarLocalSms.checkHealth(1500);
+                this.connected = ok;
+                this.healthReason = ok ? '' : (window.TiyarLocalSms.getLastHealthReason?.() || 'التطبيق مغلق');
+
+                if (manual) {
+                    window.dispatchEvent(new CustomEvent('office-toast', {
+                        detail: {
+                            message: ok
+                                ? 'تطبيق تيار SMS متصل وجاهز للإرسال (شريحة ' + this.simNumber + ') ✓'
+                                : 'تعذر الاتصال بتطبيق تيار SMS: ' + this.healthReason,
+                            type: ok ? 'success' : 'error'
+                        }
+                    }));
+                }
             } finally {
                 this.checking = false;
             }
@@ -87,6 +107,7 @@
                 const res = await window.TiyarLocalSms.registerWebhooks();
                 if (res && res.ok) {
                     this.connected = true;
+                    this.healthReason = '';
                     this.webhooksLinked = true;
                     if (res.manualSecretRequired && res.webhookSecret) {
                         this.webhookSecret = res.webhookSecret;
@@ -129,7 +150,7 @@
                  ? 'bg-slate-50 border-slate-200 text-slate-700 dark:bg-[#24303F] dark:border-slate-700/60 dark:text-slate-200'
                  : 'bg-amber-50/90 border-amber-200/90 text-amber-900 dark:bg-amber-500/10 dark:border-amber-500/30 dark:text-amber-200')">
 
-        <!-- يمين الشريط: مؤشر الاتصال ورقم الشريحة -->
+        <!-- يمين الشريط: مؤشر الاتصال + سبب التشخيص عند الفشل + رقم الشريحة -->
         <div class="flex items-center gap-2 min-w-0">
             <span class="w-2.5 h-2.5 rounded-full shrink-0"
                   :class="checking
@@ -140,7 +161,9 @@
                 <span class="font-extrabold truncate"
                       x-text="checking
                           ? 'جاري فحص تطبيق تيار SMS...'
-                          : (connected ? 'تيار SMS: متصل على هذا الجوال' : 'تيار SMS: غير متصل على هذا الجهاز')"></span>
+                          : (connected
+                              ? 'تيار SMS: متصل وجاهز (يعمل حتى بدون إنترنت)'
+                              : ('تيار SMS غير متصل' + (healthReason ? ' — ' + healthReason : '')))"></span>
 
                 <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-white/80 dark:bg-slate-800/80 border border-black/5 dark:border-white/10"
                       x-text="'شريحة ' + simNumber"></span>
@@ -153,12 +176,12 @@
             </div>
         </div>
 
-        <!-- يسار الشريط: فحص سريع + زر ربط تقارير التسليم (Webhook) -->
+        <!-- يسار الشريط: فحص وتشخيص فوري + زر ربط تقارير التسليم (Webhook) -->
         <div class="flex items-center gap-1.5 shrink-0 mr-auto">
             <button type="button"
-                    @click="recheckHealth()"
+                    @click="recheckHealth(true)"
                     :disabled="checking"
-                    title="إعادة فحص الاتصال بتطبيق تيار SMS"
+                    title="إعادة فحص وتشخيص الاتصال بتطبيق تيار SMS"
                     class="w-7 h-7 rounded-lg bg-white/90 hover:bg-white dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 transition active:scale-95 disabled:opacity-50">
                 <span class="material-symbols-outlined text-[15px]" :class="checking && 'animate-spin'">sync</span>
             </button>

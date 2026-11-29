@@ -258,8 +258,8 @@
             }
         }
     </style>
-    <script src="{{ asset('js/mursal-core.js') }}?v=24"></script>
-    <script src="{{ asset('js/tiyar-local-sms.js') }}?v=1"></script>
+    <script src="{{ asset('js/mursal-core.js') }}?v=25"></script>
+    <script src="{{ asset('js/tiyar-local-sms.js') }}?v=3"></script>
     <script src="{{ asset('js/shipment-manifest-print.js') }}?v=24"></script>
     <script src="{{ asset('js/receipt-image-share.js') }}?v=27"></script>
     <script src="{{ asset('js/desktop-pwa.js') }}?v=31"></script>

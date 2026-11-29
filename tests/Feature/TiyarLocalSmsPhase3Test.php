@@ -6,7 +6,9 @@ use App\Enums\OutgoingParcelStatus;
 use App\Enums\OutgoingPaymentType;
 use App\Models\Office;
 use App\Models\OutgoingParcel;
+use App\Models\Parcel;
 use App\Services\HttpSmsService;
+use App\Services\ParcelArrivalNotificationService;
 use Database\Seeders\FeatureSeeder;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\Hash;
@@ -36,7 +38,7 @@ class TiyarLocalSmsPhase3Test extends TestCase
         ]);
     }
 
-    private function createTiyarLocalOffice(string $phone = '770880302'): Office
+    private function createTiyarLocalOffice(string $phone = '770880302', ?string $customTemplate = null): Office
     {
         return Office::create([
             'name'                     => 'مكتب تيار المحلي',
@@ -45,13 +47,90 @@ class TiyarLocalSmsPhase3Test extends TestCase
             'httpsms_from_phone'       => '+967' . $phone,
             'httpsms_api_key'          => 'fallback-key-302',
             'sms_provider'             => 'tiyar_local',
-            'local_sms_username'       => 'sms',
-            'local_sms_password'       => 'local-secret-302',
+            'sms_template'             => $customTemplate,
+            'local_sms_username'       => '  sms  ',
+            'local_sms_password'       => '  local-secret-302  ',
             'local_sms_sim'            => 2,
             'local_sms_webhook_secret' => 'wh-secret-phase3-12345678901234567890',
             'password'                 => Hash::make('password123'),
             'is_active'                => true,
         ]);
+    }
+
+    public function test_local_sms_config_returns_office_name_branch_trimmed_credentials_and_sms_template(): void
+    {
+        $customTpl = 'مرحباً {recipient}، وصل طردكم ({package}) إلى {office} - {branch}.';
+        $officeWithTpl = $this->createTiyarLocalOffice('770880305', $customTpl);
+
+        $this->actingAs($officeWithTpl, 'office')
+            ->getJson(route('office.local-sms.config'))
+            ->assertOk()
+            ->assertJsonPath('enabled', true)
+            ->assertJsonPath('username', 'sms')
+            ->assertJsonPath('password', 'local-secret-302')
+            ->assertJsonPath('office_name', 'مكتب تيار المحلي')
+            ->assertJsonPath('branch_name', 'عدن')
+            ->assertJsonPath('sms_template', $customTpl);
+
+        // عند عدم تخصيص قالب للمكتب يُعاد القالب الافتراضي الموحد
+        $officeDefaultTpl = $this->createTiyarLocalOffice('770880306', null);
+
+        $this->actingAs($officeDefaultTpl, 'office')
+            ->getJson(route('office.local-sms.config'))
+            ->assertOk()
+            ->assertJsonPath('enabled', true)
+            ->assertJsonPath('office_name', 'مكتب تيار المحلي')
+            ->assertJsonPath('sms_template', ParcelArrivalNotificationService::DEFAULT_SMS_TEMPLATE);
+    }
+
+    public function test_quick_send_single_and_store_with_already_sent_locally_save_sent_status_without_re_dispatching(): void
+    {
+        $localOffice = $this->createTiyarLocalOffice('770880308');
+
+        // التأكد من عدم استدعاء HttpSmsService إطلاقاً
+        $mockSms = $this->mock(HttpSmsService::class);
+        $mockSms->shouldNotReceive('send');
+
+        // 1) مسار quickSendSingle مع already_sent_locally: true
+        $resSingle = $this->actingAs($localOffice, 'office')
+            ->postJson(route('office.parcels.quick_send_single'), [
+                'phone'                   => '781152674',
+                'description'             => 'طرد عسل دوعني',
+                'recipient_name'          => 'أحمد سالم',
+                'channel'                 => 'sms',
+                'already_sent_locally'    => true,
+                'sms_provider_message_id' => 'offline-msg-001',
+            ])
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('sms_sent', true);
+
+        // منع إرجاع local_sms.required = true لعدم تكرار الإرسال بعد عودة الإنترنت
+        $this->assertArrayNotHasKey('local_sms', $resSingle->json());
+
+        $parcel1 = Parcel::findOrFail($resSingle->json('parcel.id'));
+        $this->assertSame('sent', $parcel1->sms_status);
+        $this->assertSame('offline-msg-001', $parcel1->sms_provider_message_id);
+        $this->assertNull($parcel1->sms_failure_reason);
+
+        // 2) مسار store القياسي مع already_sent_locally: true
+        $resStore = $this->actingAs($localOffice, 'office')
+            ->postJson(route('office.parcels.store'), [
+                'phone'                   => '772233445',
+                'description'             => 'ظرف مستندات',
+                'channel'                 => 'both',
+                'already_sent_locally'    => true,
+                'sms_provider_message_id' => 'offline-msg-002',
+            ])
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('sms_sent', true);
+
+        $this->assertArrayNotHasKey('local_sms', $resStore->json());
+
+        $parcel2 = Parcel::findOrFail($resStore->json('parcel.id'));
+        $this->assertSame('sent', $parcel2->sms_status);
+        $this->assertSame('offline-msg-002', $parcel2->sms_provider_message_id);
     }
 
     public function test_office_parcels_view_loads_tiyar_local_sms_script_and_toggles_bar_visibility(): void
@@ -64,7 +143,8 @@ class TiyarLocalSmsPhase3Test extends TestCase
             ->get(route('office.parcels.index'))
             ->assertOk();
 
-        $cloudRes->assertSee('js/tiyar-local-sms.js?v=1', false)
+        $cloudRes->assertSee('js/tiyar-local-sms.js?v=3', false)
+            ->assertSee('js/mursal-core.js?v=25', false)
             ->assertSee('enabled: false', false)
             ->assertSee('style="display: none;"', false);
 
@@ -73,13 +153,13 @@ class TiyarLocalSmsPhase3Test extends TestCase
             ->get(route('office.parcels.index'))
             ->assertOk();
 
-        $localRes->assertSee('js/tiyar-local-sms.js?v=1', false)
+        $localRes->assertSee('js/tiyar-local-sms.js?v=3', false)
             ->assertSee('enabled: true', false)
             ->assertSee('simNumber: 2', false)
             ->assertSee('ربط تقارير التسليم (Webhook)');
     }
 
-    public function test_service_worker_and_js_module_contain_phase3_configurations(): void
+    public function test_service_worker_and_js_module_contain_v42_and_offline_sms_composer(): void
     {
         $swPath = public_path('sw.js');
         $jsPath = public_path('js/tiyar-local-sms.js');
@@ -88,17 +168,15 @@ class TiyarLocalSmsPhase3Test extends TestCase
         $this->assertFileExists($jsPath);
 
         $swContent = file_get_contents($swPath);
-        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v41';", $swContent);
-        $this->assertStringContainsString("'/js/tiyar-local-sms.js?v=1'", $swContent);
+        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v43';", $swContent);
+        $this->assertStringContainsString("'/js/mursal-core.js?v=25'", $swContent);
+        $this->assertStringContainsString("'/js/tiyar-local-sms.js?v=3'", $swContent);
         $this->assertStringContainsString("url.pathname.startsWith('/office/local-sms')", $swContent);
 
         $jsContent = file_get_contents($jsPath);
-        $this->assertStringContainsString('window.TiyarLocalSms =', $jsContent);
-        $this->assertStringContainsString('syncConfig', $jsContent);
-        $this->assertStringContainsString('checkHealth', $jsContent);
-        $this->assertStringContainsString('dispatchLocalSms', $jsContent);
-        $this->assertStringContainsString('dispatchLocalSmsQueue', $jsContent);
-        $this->assertStringContainsString('registerWebhooks', $jsContent);
+        $this->assertStringContainsString('composeLocalSmsBody', $jsContent);
+        $this->assertStringContainsString('sendOfflineParcelSms', $jsContent);
+        $this->assertStringContainsString('/messages?limit=1', $jsContent);
     }
 
     public function test_temporary_test_local_sms_route_and_view_are_removed(): void

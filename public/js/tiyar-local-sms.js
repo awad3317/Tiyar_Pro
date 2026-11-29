@@ -1,11 +1,11 @@
 /**
- * Tiyar Local SMS Bridge (SMSGate Local HTTP Server Integration)
+ * Tiyar Local SMS Bridge (SMSGate Local HTTP Server Integration — Online + 100% Offline)
  * جسر الإرسال المحلي المباشر من الـ PWA إلى تطبيق «تيار SMS» على نفس الجوال
  * المسار: public/js/tiyar-local-sms.js
  *
  * مبادئ معمارية صارمة:
  * 1. Zero Breaking Changes لمكاتب httpSMS: عند إرجاع enabled: false تُمسح الإعدادات فوراً ولا يخرج أي طلب محلي.
- * 2. عدم تعطيل سرعة الـ PWA أو الأوفلاين: جميع الطلبات محمية بـ AbortController ومهلة زمنية قصيرة.
+ * 2. يعمل 100% أوفلاين (بدون إنترنت) لمكاتب tiyar_local عبر 127.0.0.1:8080 مع مزامنة النتيجة تلقائياً عند عودة الشبكة.
  */
 (() => {
     const STORAGE_KEY = 'tiyar_local_sms_config';
@@ -13,9 +13,11 @@
     const DEFAULT_LOCAL_URL = 'http://127.0.0.1:8080';
     const CONFIG_ENDPOINT = '/office/local-sms/config';
     const WEBHOOK_EVENTS = ['sms:sent', 'sms:delivered', 'sms:failed', 'sms:cancelled'];
+    const DEFAULT_SMS_TEMPLATE = "عميلنا العزيز،\nمكتب: {office} ({branch})\nتم استلام طردكم: {package}\nيرجى التوجه للفرع للاستلام. شكراً لتعاملكم معنا.";
 
     let _inflightConfigSync = null;
     let _lastHealth = null;
+    let _lastHealthReason = '';
     let _lastHealthCheckedAt = 0;
 
     function sleep(ms) {
@@ -31,13 +33,72 @@
         return cleaned || DEFAULT_LOCAL_URL;
     }
 
+    /**
+     * ترميز Basic Auth مع تطبيق trim() صارم على اسم المستخدم وكلمة المرور لمنع أخطاء المسافات الخفية.
+     */
     function encodeBasicAuth(username, password) {
-        const pair = String(username || '') + ':' + String(password || '');
+        const cleanUser = String(username ?? '').trim();
+        const cleanPass = String(password ?? '').trim();
+        const pair = cleanUser + ':' + cleanPass;
         try {
             return btoa(pair);
         } catch (_) {
             return btoa(unescape(encodeURIComponent(pair)));
         }
+    }
+
+    function normalizeDigits(str) {
+        const ar = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+        const fa = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
+        return String(str ?? '')
+            .replace(/[٠-٩]/g, (d) => ar.indexOf(d))
+            .replace(/[۰-۹]/g, (d) => fa.indexOf(d));
+    }
+
+    /**
+     * تنسيق رقم الجوال اليمني بالصيغة الدولية الموحدة (+967 + آخر 9 أرقام).
+     */
+    function formatYemeniPhone(phone) {
+        const digits = normalizeDigits(phone).replace(/[^0-9]/g, '');
+        const lastNine = digits.length >= 9 ? digits.slice(-9) : digits;
+        return '+967' + lastNine;
+    }
+
+    /**
+     * تجهيز نص رسالة وصول الطرد محلياً (أوفلاين) بنفس منطق الباك-إند تماماً.
+     */
+    function composeLocalSmsBody(parcel = {}, cfg = null) {
+        const activeCfg = cfg || getConfig() || {};
+        const template = (activeCfg.sms_template && String(activeCfg.sms_template).trim() !== '')
+            ? String(activeCfg.sms_template)
+            : DEFAULT_SMS_TEMPLATE;
+
+        const officeName = String(activeCfg.office_name ?? '');
+        const branchName = String(activeCfg.branch_name ?? '');
+        const packageType = String(parcel.package_type ?? parcel.description ?? 'طرد').trim() || 'طرد';
+        const receiptNumber = String(parcel.receipt_number ?? '');
+        const recipientName = String(parcel.recipient_name ?? parcel.recipientName ?? '');
+        const sourceRegion = String(parcel.source_region ?? parcel.sourceRegion ?? '');
+        const slotNumber = String(parcel.slot_number ?? parcel.slotNumber ?? '');
+
+        const replacements = {
+            '{office}': officeName,
+            '{branch}': branchName,
+            '{package}': packageType,
+            '{receipt}': receiptNumber,
+            '{recipient}': recipientName,
+            '{region}': sourceRegion,
+            '{source_region}': sourceRegion,
+            '{slot}': slotNumber,
+            '{slot_number}': slotNumber,
+        };
+
+        let smsBody = template;
+        for (const [token, value] of Object.entries(replacements)) {
+            smsBody = smsBody.split(token).join(value);
+        }
+
+        return smsBody.split(' ()').join('');
     }
 
     function fetchWithAbort(url, options = {}, timeoutMs = 4000) {
@@ -49,6 +110,22 @@
         }).finally(() => clearTimeout(timer));
     }
 
+    function sanitizeConfigObject(data) {
+        if (!data || typeof data !== 'object') return null;
+        return {
+            ...data,
+            url: normalizeBaseUrl(data.url),
+            username: String(data.username ?? '').trim(),
+            password: String(data.password ?? '').trim(),
+            sim_number: Number(data.sim_number || 1),
+            office_name: String(data.office_name ?? ''),
+            branch_name: String(data.branch_name ?? ''),
+            sms_template: (data.sms_template && String(data.sms_template).trim() !== '')
+                ? String(data.sms_template)
+                : DEFAULT_SMS_TEMPLATE,
+        };
+    }
+
     function getConfig() {
         try {
             const raw = localStorage.getItem(STORAGE_KEY);
@@ -58,7 +135,7 @@
                 localStorage.removeItem(STORAGE_KEY);
                 return null;
             }
-            return parsed;
+            return sanitizeConfigObject(parsed);
         } catch (_) {
             try {
                 localStorage.removeItem(STORAGE_KEY);
@@ -72,6 +149,7 @@
             localStorage.removeItem(STORAGE_KEY);
         } catch (_) {}
         _lastHealth = false;
+        _lastHealthReason = '';
         window.dispatchEvent(new CustomEvent('tiyar-local-sms:config', {
             detail: { enabled: false, config: null },
         }));
@@ -83,6 +161,25 @@
 
     function getLastHealth() {
         return _lastHealth;
+    }
+
+    function getLastHealthReason() {
+        return _lastHealthReason;
+    }
+
+    function emitHealthState(connected, reason = '', status = null) {
+        _lastHealth = Boolean(connected);
+        _lastHealthReason = connected ? '' : String(reason || '');
+        _lastHealthCheckedAt = Date.now();
+
+        window.dispatchEvent(new CustomEvent('tiyar-local-sms:health', {
+            detail: {
+                connected: _lastHealth,
+                reason: _lastHealthReason,
+                status,
+                checkedAt: _lastHealthCheckedAt,
+            },
+        }));
     }
 
     function areWebhooksMarkedLinked(webhookUrl) {
@@ -131,6 +228,9 @@
             window.dispatchEvent(new CustomEvent('tiyar-local-sms:config', {
                 detail: { enabled: Boolean(cachedCfg), config: cachedCfg },
             }));
+            if (cachedCfg) {
+                checkHealth(1500).catch(() => {});
+            }
             return cachedCfg;
         }
 
@@ -149,20 +249,21 @@
                     return getConfig();
                 }
 
-                const data = await res.json().catch(() => null);
-                if (data && data.enabled === true && data.sms_provider === 'tiyar_local') {
+                const rawData = await res.json().catch(() => null);
+                if (rawData && rawData.enabled === true && rawData.sms_provider === 'tiyar_local') {
+                    const cleanData = sanitizeConfigObject(rawData);
                     try {
-                        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+                        localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanData));
                     } catch (_) {}
 
                     window.dispatchEvent(new CustomEvent('tiyar-local-sms:config', {
-                        detail: { enabled: true, config: data },
+                        detail: { enabled: true, config: cleanData },
                     }));
 
                     // فحص صامت غير معطّل لحالة الخادم المحلي على الجوال لتحديث مؤشر الحالة
                     checkHealth(1500).catch(() => {});
 
-                    return data;
+                    return cleanData;
                 }
 
                 // المكتب يعمل على httpSMS أو غير مكتمل الإعدادات: مسح فوري صارم
@@ -179,38 +280,70 @@
     }
 
     /**
-     * 2. فحص الاتصال بالخادم المحلي لتطبيق «تيار SMS» على نفس الجوال.
+     * 2. فحص الاتصال بالخادم المحلي لتطبيق «تيار SMS» على نفس الجوال مع Basic Auth ومسارات بديلة وتشخيص السبب.
      */
     async function checkHealth(timeoutMs = 1500) {
         const cfg = getConfig();
         if (!cfg) {
             _lastHealth = false;
+            _lastHealthReason = '';
             return false;
         }
 
         const baseUrl = normalizeBaseUrl(cfg.url);
+        const authHeader = 'Basic ' + encodeBasicAuth(cfg.username, cfg.password);
+        const headers = {
+            'Accept': 'application/json',
+            'Authorization': authHeader,
+        };
+
+        // المسار الأساسي /health، وإذا أعاد 404 نجرّب /messages?limit=1 ثم /
+        const probePaths = ['/health', '/messages?limit=1', '/'];
+        let lastStatus = null;
+
         try {
-            const res = await fetchWithAbort(`${baseUrl}/health`, {
-                method: 'GET',
-            }, timeoutMs);
+            for (let i = 0; i < probePaths.length; i++) {
+                const res = await fetchWithAbort(`${baseUrl}${probePaths[i]}`, {
+                    method: 'GET',
+                    headers,
+                }, timeoutMs);
 
-            const connected = Boolean(res && res.ok);
-            _lastHealth = connected;
-            _lastHealthCheckedAt = Date.now();
+                lastStatus = res.status;
 
-            window.dispatchEvent(new CustomEvent('tiyar-local-sms:health', {
-                detail: { connected, checkedAt: _lastHealthCheckedAt },
-            }));
+                if (res.ok || res.status === 200) {
+                    emitHealthState(true, '', res.status);
+                    return true;
+                }
 
-            return connected;
-        } catch (_) {
-            _lastHealth = false;
-            _lastHealthCheckedAt = Date.now();
+                // تطبيق تيار SMS (SMSGate) قد يرجع 500/503 من /health عند وجود رسائل فاشلة في آخر ساعة (checks["messages:failed"]) رغم أن الخادم المحلي يعمل 100%
+                if (res.status === 500 || res.status === 503) {
+                    const bodyJson = await res.json().catch(() => null);
+                    if (bodyJson && typeof bodyJson === 'object' && ('checks' in bodyJson || 'status' in bodyJson)) {
+                        emitHealthState(true, '', res.status);
+                        return true;
+                    }
+                }
 
-            window.dispatchEvent(new CustomEvent('tiyar-local-sms:health', {
-                detail: { connected: false, checkedAt: _lastHealthCheckedAt },
-            }));
+                if (res.status === 401 || res.status === 403) {
+                    emitHealthState(false, '401 كلمة مرور أو اسم مستخدم خاطئ', res.status);
+                    return false;
+                }
 
+                // إذا لم يكن 404 نتوقف ولا نكرر على المسارات البديلة
+                if (res.status !== 404) {
+                    emitHealthState(false, `خطأ HTTP ${res.status}`, res.status);
+                    return false;
+                }
+            }
+
+            emitHealthState(false, `404 المسار غير مدعوم في إصدار التطبيق`, lastStatus || 404);
+            return false;
+        } catch (err) {
+            const isTimeout = err?.name === 'AbortError';
+            const reason = isTimeout
+                ? 'انتهت المهلة (التطبيق مغلق أو متوقف بالخلفية)'
+                : 'التطبيق مغلق أو الخادم المحلي غير مفعّل';
+            emitHealthState(false, reason, null);
             return false;
         }
     }
@@ -236,6 +369,9 @@
                 },
                 8000
             );
+            if (!res.ok && res.status >= 500) {
+                return null;
+            }
             const data = await res.json().catch(() => null);
             return data;
         } catch (_) {
@@ -244,7 +380,143 @@
     }
 
     /**
-     * 3. إرسال رسالة SMS محلية واحدة عبر تطبيق «تيار SMS» وإبلاغ Laravel بالنتيجة.
+     * جدولة نتيجة الإرسال المحلي في طابور MursalSync ليتم إبلاغ Laravel بها فور عودة الإنترنت.
+     */
+    async function enqueueDeferredLocalResult(parcelId, providerMessageId) {
+        if (!parcelId || !window.MursalSync || !window.MursalDB) return;
+        const idStr = String(parcelId);
+
+        // إذا كان الطرد نفسه أُنشئ أوفلاين (temp-...) ولم يُرفع للسيرفر بعد، نحدّث عنصر الإنشاء في الطابور لمنع الإرسال المزدوج
+        if (idStr.startsWith('temp-') && window.MURSAL_STORES?.queue) {
+            try {
+                await window.MursalDB.open();
+                const queue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
+                for (let i = queue.length - 1; i >= 0; i--) {
+                    const qItem = queue[i];
+                    if (qItem && qItem.payload && qItem.payload._temp_parcel_id === idStr) {
+                        await window.MursalDB.put(window.MURSAL_STORES.queue, {
+                            ...qItem,
+                            payload: {
+                                ...qItem.payload,
+                                already_sent_locally: true,
+                                sms_provider_message_id: providerMessageId || null,
+                            },
+                        });
+                        window.dispatchEvent(new CustomEvent('mursal-queue-updated'));
+                        return;
+                    }
+                }
+            } catch (_) {}
+            return;
+        }
+
+        try {
+            await window.MursalSync.enqueue(
+                `/office/parcels/${encodeURIComponent(idStr)}/local-sms-result`,
+                {
+                    status: 'sent',
+                    provider_message_id: providerMessageId || null,
+                },
+                'POST'
+            );
+            window.dispatchEvent(new CustomEvent('mursal-queue-updated'));
+        } catch (_) {}
+    }
+
+    /**
+     * 3-أ. إرسال محلي خالص 100% أوفلاين (بدون المرور بسيرفر Laravel) لطرد باستخدام قالب المكتب المحفوظ في localStorage.
+     * يُستخدم في زر «إعادة SMS» وفي «إرسال سريع» عند انقطاع الإنترنت أو تعذر الوصول للسيرفر.
+     */
+    async function sendOfflineParcelSms(parcel = {}, cfgOverride = null) {
+        const cfg = cfgOverride || getConfig();
+        if (!cfg) {
+            return {
+                ok: false,
+                provider_message_id: null,
+                to: null,
+                sms_body: null,
+                message: 'إعدادات تيار SMS غير محفوظة محلياً بعد — يرجى فتح الصفحة بالإنترنت مرة واحدة لمزامنتها.',
+            };
+        }
+
+        const rawPhone = parcel.recipient_phone || parcel.phone || '';
+        const to = formatYemeniPhone(rawPhone);
+        const smsBody = composeLocalSmsBody(parcel, cfg);
+        const simNumber = Number(parcel.sim_number || cfg.sim_number || 1);
+        const baseUrl = normalizeBaseUrl(cfg.url);
+
+        try {
+            const localRes = await fetchWithAbort(
+                `${baseUrl}/messages`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': 'Basic ' + encodeBasicAuth(cfg.username, cfg.password),
+                    },
+                    body: JSON.stringify({
+                        phoneNumbers: [to],
+                        textMessage: { text: smsBody },
+                        simNumber,
+                        withDeliveryReport: true,
+                    }),
+                },
+                4000
+            );
+
+            if (localRes.status === 401 || localRes.status === 403) {
+                emitHealthState(false, '401 كلمة مرور أو اسم مستخدم خاطئ', localRes.status);
+                return {
+                    ok: false,
+                    provider_message_id: null,
+                    to,
+                    sms_body: smsBody,
+                    message: 'رفض تطبيق تيار SMS الطلب (401): تأكد من تطابق اسم المستخدم وكلمة المرور.',
+                };
+            }
+
+            const localData = await localRes.json().catch(() => ({}));
+            const providerMessageId = localData?.id ? String(localData.id).trim() : '';
+
+            if ((localRes.status === 200 || localRes.status === 202) && providerMessageId !== '') {
+                emitHealthState(true, '', localRes.status);
+                return {
+                    ok: true,
+                    provider_message_id: providerMessageId,
+                    to,
+                    sms_body: smsBody,
+                    message: 'تم إرسال رسالة الـ SMS محلياً من شريحة الجوال بنجاح!',
+                };
+            }
+
+            const errDetail = localData?.message || localData?.error || `HTTP ${localRes.status}`;
+            emitHealthState(false, `خطأ HTTP ${localRes.status}`, localRes.status);
+            return {
+                ok: false,
+                provider_message_id: null,
+                to,
+                sms_body: smsBody,
+                message: `تعذر الإرسال عبر تطبيق تيار SMS (${errDetail}).`,
+            };
+        } catch (err) {
+            const isTimeout = err?.name === 'AbortError';
+            emitHealthState(
+                false,
+                isTimeout ? 'انتهت المهلة (التطبيق مغلق أو متوقف بالخلفية)' : 'التطبيق مغلق أو الخادم المحلي غير مفعّل',
+                null
+            );
+            return {
+                ok: false,
+                provider_message_id: null,
+                to,
+                sms_body: smsBody,
+                message: 'تطبيق تيار SMS غير مشغّل على هذا الجوال. يرجى فتح التطبيق وتفعيل الخادم المحلي ثم إعادة الإرسال.',
+            };
+        }
+    }
+
+    /**
+     * 3-ب. إرسال رسالة SMS محلية واحدة (القادمة من رد السيرفر) وإبلاغ Laravel بالنتيجة (أو جدولتها إذا انقطع الإنترنت).
      *
      * @param {{ parcel_id: string|number, to: string, message: string, sim_number?: number }} item
      * @returns {Promise<{ ok: boolean, sms_status: string, fallback_used: boolean, provider_message_id: string|null, message: string }>}
@@ -326,19 +598,29 @@
                 4000
             );
 
+            if (localRes.status === 401 || localRes.status === 403) {
+                emitHealthState(false, '401 كلمة مرور أو اسم مستخدم خاطئ', localRes.status);
+                throw new Error('401 كلمة مرور أو اسم مستخدم تيار SMS غير مطابق');
+            }
+
             const localData = await localRes.json().catch(() => ({}));
             const providerMessageId = localData?.id ? String(localData.id).trim() : '';
 
             if ((localRes.status === 200 || localRes.status === 202) && providerMessageId !== '') {
-                _lastHealth = true;
-                window.dispatchEvent(new CustomEvent('tiyar-local-sms:health', {
-                    detail: { connected: true, checkedAt: Date.now() },
-                }));
+                emitHealthState(true, '', localRes.status);
 
-                const srvData = await reportResultToServer(parcelId, {
-                    status: 'sent',
-                    provider_message_id: providerMessageId,
-                });
+                let srvData = null;
+                if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+                    srvData = await reportResultToServer(parcelId, {
+                        status: 'sent',
+                        provider_message_id: providerMessageId,
+                    });
+                }
+
+                // إذا انقطع الإنترنت لحظة تأكيد النتيجة، نضعها في طابور MursalSync ليتم إبلاغ Laravel تلقائياً عند عودة الشبكة
+                if (!srvData) {
+                    await enqueueDeferredLocalResult(parcelId, providerMessageId);
+                }
 
                 const finalStatus = srvData?.sms_status || 'sent';
                 const finalMsg = srvData?.message || 'تم إرسال الرسالة محلياً عبر تطبيق تيار SMS.';
@@ -369,12 +651,17 @@
             }
 
             const httpErrText = localData?.message || localData?.error || `HTTP ${localRes.status}`;
+            emitHealthState(false, `خطأ HTTP ${localRes.status}`, localRes.status);
             throw new Error(`رفض الخادم المحلي الطلب (${httpErrText})`);
         } catch (err) {
-            _lastHealth = false;
-            window.dispatchEvent(new CustomEvent('tiyar-local-sms:health', {
-                detail: { connected: false, checkedAt: Date.now() },
-            }));
+            if (_lastHealth !== false || !_lastHealthReason) {
+                const isTimeout = err?.name === 'AbortError';
+                emitHealthState(
+                    false,
+                    isTimeout ? 'انتهت المهلة (التطبيق مغلق أو متوقف بالخلفية)' : 'التطبيق مغلق أو الخادم المحلي غير مفعّل',
+                    null
+                );
+            }
 
             const rawError = err?.message || String(err || 'Local server unreachable');
             const srvData = await reportResultToServer(parcelId, {
@@ -386,7 +673,11 @@
             const fallbackUsed = Boolean(srvData?.fallback_used);
             const smsStatus = srvData?.sms_status || 'failed';
             const ok = Boolean(srvData?.success && fallbackUsed && smsStatus !== 'failed' && smsStatus !== 'failed_balance');
-            const msg = srvData?.message || 'تطبيق تيار SMS غير مشغّل على هذا الجوال. يرجى فتح التطبيق وتفعيل الخادم المحلي ثم إعادة الإرسال.';
+            const msg = srvData?.message || (
+                String(rawError).includes('401')
+                    ? 'رفض تطبيق تيار SMS الاتصال (401): تأكد من تطابق اسم المستخدم وكلمة المرور.'
+                    : 'تطبيق تيار SMS غير مشغّل على هذا الجوال. يرجى فتح التطبيق وتفعيل الخادم المحلي ثم إعادة الإرسال.'
+            );
             const failureReason = ok ? null : msg;
 
             await updateParcelInMursalDb(parcelId, {
@@ -488,6 +779,7 @@
             );
 
             if (getRes.status === 401 || getRes.status === 403) {
+                emitHealthState(false, '401 كلمة مرور أو اسم مستخدم خاطئ', getRes.status);
                 return {
                     ok: false,
                     message: 'بيانات الدخول (اسم المستخدم أو كلمة المرور) في إعدادات المكتب غير مطابقة لتطبيق تيار SMS.',
@@ -495,6 +787,7 @@
             }
 
             if (!getRes.ok) {
+                emitHealthState(false, `خطأ HTTP ${getRes.status}`, getRes.status);
                 return {
                     ok: false,
                     message: `تعذر قراءة قائمة الـ Webhooks من التطبيق المحلي (HTTP ${getRes.status}).`,
@@ -508,21 +801,14 @@
                 existingList = rawJson.webhooks;
             }
         } catch (_) {
-            _lastHealth = false;
-            window.dispatchEvent(new CustomEvent('tiyar-local-sms:health', {
-                detail: { connected: false, checkedAt: Date.now() },
-            }));
-
+            emitHealthState(false, 'التطبيق مغلق أو الخادم المحلي غير مفعّل', null);
             return {
                 ok: false,
                 message: 'تعذر الاتصال بتطبيق تيار SMS على هذا الجوال. تأكد من فتح التطبيق وتشغيل الخادم المحلي (Local Server).',
             };
         }
 
-        _lastHealth = true;
-        window.dispatchEvent(new CustomEvent('tiyar-local-sms:health', {
-            detail: { connected: true, checkedAt: Date.now() },
-        }));
+        emitHealthState(true, '', 200);
 
         const registeredEventsSet = new Set(
             existingList
@@ -655,8 +941,13 @@
         clearConfig,
         isEnabled,
         getLastHealth,
+        getLastHealthReason,
         areWebhooksMarkedLinked,
+        formatYemeniPhone,
+        composeLocalSmsBody,
         checkHealth,
+        sendOfflineParcelSms,
+        enqueueDeferredLocalResult,
         dispatchLocalSms,
         dispatchLocalSmsQueue,
         registerWebhooks,

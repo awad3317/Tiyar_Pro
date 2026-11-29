@@ -893,7 +893,34 @@
                                     }
                                 }
 
-                                // تنفيذ الإرسال المحلي لتطبيق «تيار SMS» عند مزامنة طرود أُضيفت أوفلاين
+                                if (res.ok && item.payload?._temp_parcel_id) {
+                                    const tempParcelId = String(item.payload._temp_parcel_id);
+                                    await MursalDB.delete(STORES.parcels, tempParcelId).catch(() => {});
+                                    if (resData && resData.parcel && resData.parcel.id) {
+                                        await MursalDB.put(STORES.parcels, resData.parcel).catch(() => {});
+                                        const allQueued = await MursalDB.getAll(STORES.queue);
+                                        for (let qIdx = 0; qIdx < allQueued.length; qIdx++) {
+                                            const qItem = allQueued[qIdx];
+                                            if (qItem.seq === item.seq || !Array.isArray(qItem?.payload?.updates)) continue;
+                                            let touched = false;
+                                            const mappedUpdates = qItem.payload.updates.map((u) => {
+                                                if (u && String(u.id) === tempParcelId) {
+                                                    touched = true;
+                                                    return { ...u, id: resData.parcel.id };
+                                                }
+                                                return u;
+                                            });
+                                            if (touched) {
+                                                await MursalDB.put(STORES.queue, {
+                                                    ...qItem,
+                                                    payload: { ...qItem.payload, updates: mappedUpdates },
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // تنفيذ الإرسال المحلي لتطبيق «تيار SMS» عند مزامنة طرود أُضيفت أوفلاين (إن لم تكن قد أُرسلت محلياً مسبقاً)
                                 if (res.ok && window.TiyarLocalSms) {
                                     if (resData?.local_sms?.required) {
                                         await window.TiyarLocalSms.dispatchLocalSms(resData.local_sms).catch(() => {});
@@ -1347,12 +1374,94 @@
             },
 
             async dispatchSingle(entry) {
+                const url = (typeof ROUTES !== 'undefined' && ROUTES.quickSendSingle) 
+                            ? ROUTES.quickSendSingle 
+                            : '/office/parcels/quick-send-single';
+
+                const payload = {
+                    phone: entry.phone,
+                    description: entry.description,
+                    recipient_name: entry.recipientName || null,
+                    cod_amount: (entry.codAmount && entry.codAmount > 0) ? entry.codAmount : null,
+                    source_region: entry.sourceRegion || null,
+                    slot_number: entry.slotNumber || null,
+                    channel: entry.channel || this.quickSms?.channel || 'whatsapp'
+                };
+
+                const runOfflineFallback = async () => {
+                    const tempId = 'temp-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6);
+                    const wantsSms = payload.channel === 'sms' || payload.channel === 'both';
+                    const isLocalSmsMode = Boolean(wantsSms && window.TiyarLocalSms && window.TiyarLocalSms.isEnabled());
+
+                    const localParcel = {
+                        id: tempId,
+                        recipient_phone: entry.phone,
+                        recipient_name: entry.recipientName || null,
+                        package_type: entry.description || 'طرد',
+                        cod_amount: payload.cod_amount,
+                        source_region: payload.source_region || null,
+                        slot_number: payload.slot_number || null,
+                        status: 'in_office',
+                        sms_status: isLocalSmsMode ? 'pending' : null,
+                        sms_failure_reason: null,
+                        sms_provider_message_id: null,
+                        created_at: new Date().toISOString(),
+                        is_local_temp: true,
+                    };
+
+                    let localSmsResult = null;
+                    if (isLocalSmsMode) {
+                        localSmsResult = await window.TiyarLocalSms.sendOfflineParcelSms(localParcel);
+                        if (localSmsResult.ok) {
+                            localParcel.sms_status = 'sent';
+                            localParcel.sms_provider_message_id = localSmsResult.provider_message_id || null;
+                        } else {
+                            localParcel.sms_status = 'failed';
+                            localParcel.sms_failure_reason = localSmsResult.message || 'تطبيق تيار SMS غير مشغّل على هذا الجوال.';
+                        }
+                    }
+
+                    if (window.MursalDB) {
+                        await window.MursalDB.put(window.MURSAL_STORES.parcels, localParcel).catch(() => {});
+                    }
+
+                    if (window.MursalSync) {
+                        const syncPayload = {
+                            ...payload,
+                            _temp_parcel_id: tempId,
+                        };
+                        if (localSmsResult && localSmsResult.ok) {
+                            syncPayload.already_sent_locally = true;
+                            syncPayload.sms_provider_message_id = localSmsResult.provider_message_id || null;
+                        }
+                        await window.MursalSync.enqueue(url, syncPayload);
+                        if (window.MursalDB) {
+                            this.syncQueue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
+                        }
+                    }
+
+                    const idx = this.streamingQueue.findIndex(item => item.id === entry.id);
+                    if (idx !== -1) {
+                        this.streamingQueue[idx].status = 'success';
+                        this.streamingQueue[idx].smsSent = Boolean(localSmsResult?.ok);
+                        this.streamingQueue[idx].message = localSmsResult?.ok
+                            ? 'تم الحفظ وإرسال SMS محلياً (بدون إنترنت)'
+                            : 'تم الحفظ محلياً (بانتظار المزامنة)';
+                        this.streamingQueue = [...this.streamingQueue];
+                    }
+
+                    if (isLocalSmsMode && localSmsResult && !localSmsResult.ok) {
+                        this.showFeedback(localSmsResult.message, true);
+                    }
+                };
+
+                if (!navigator.onLine || !this.isOnline) {
+                    await runOfflineFallback();
+                    return;
+                }
+
                 try {
                     const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
-                    
-                    const url = (typeof ROUTES !== 'undefined' && ROUTES.quickSendSingle) 
-                                ? ROUTES.quickSendSingle 
-                                : '/office/parcels/quick-send-single';
 
                     const response = await fetch(url, {
                         method: 'POST',
@@ -1361,15 +1470,7 @@
                             'Accept': 'application/json',
                             'X-CSRF-TOKEN': token || ''
                         },
-                        body: JSON.stringify({
-                            phone: entry.phone,
-                            description: entry.description,
-                            recipient_name: entry.recipientName || null,
-                            cod_amount: (entry.codAmount && entry.codAmount > 0) ? entry.codAmount : null,
-                            source_region: entry.sourceRegion || null,
-                            slot_number: entry.slotNumber || null,
-                            channel: entry.channel || this.quickSms?.channel || 'whatsapp'
-                        })
+                        body: JSON.stringify(payload)
                     });
 
                     const data = await response.json().catch(() => ({}));
@@ -1413,12 +1514,8 @@
                     }
 
                 } catch (err) {
-                    console.error('Streaming dispatch error:', err);
-                    const targetIndex = this.streamingQueue.findIndex(item => item.id === entry.id);
-                    if (targetIndex !== -1) {
-                        this.streamingQueue[targetIndex].status = 'failed';
-                        this.streamingQueue = [...this.streamingQueue];
-                    }
+                    console.warn('Streaming dispatch online error, handling offline fallback:', err);
+                    await runOfflineFallback();
                 }
             },
 

@@ -562,19 +562,26 @@ class ParcelController extends Controller
             $slotNumber = $rawSlot !== '' ? mb_substr($rawSlot, 0, 50) : null;
         }
 
+        $alreadySentLocally = $request->boolean('already_sent_locally');
+        $rawProviderMsgId = trim((string) $request->input('sms_provider_message_id', ''));
+        $providerMessageId = $rawProviderMsgId !== '' ? mb_substr($rawProviderMsgId, 0, 100) : null;
+
         // 1. إنشاء الطرد في قاعدة البيانات
         try {
             $parcel = Parcel::create([
-                'office_id'       => $office->id,
-                'recipient_name'  => $recipientName,
-                'recipient_phone' => $phone,
-                'package_type'    => $desc ?: 'طرد',
-                'cod_amount'      => $codAmount,
-                'source_region'   => $sourceRegion,
-                'slot_number'     => $slotNumber,
-                'status'          => defined(ParcelStatus::class . '::InOffice')
-                                        ? ParcelStatus::InOffice
-                                        : 'in_office',
+                'office_id'               => $office->id,
+                'recipient_name'          => $recipientName,
+                'recipient_phone'         => $phone,
+                'package_type'            => $desc ?: 'طرد',
+                'cod_amount'              => $codAmount,
+                'source_region'           => $sourceRegion,
+                'slot_number'             => $slotNumber,
+                'status'                  => defined(ParcelStatus::class . '::InOffice')
+                                                ? ParcelStatus::InOffice
+                                                : 'in_office',
+                'sms_status'              => $alreadySentLocally ? 'sent' : null,
+                'sms_failure_reason'      => null,
+                'sms_provider_message_id' => $alreadySentLocally ? $providerMessageId : null,
             ]);
         } catch (\Throwable $e) {
             Log::error("QuickSendSingle - فشل حفظ الطرد: " . $e->getMessage(), [
@@ -588,15 +595,20 @@ class ParcelController extends Controller
         }
 
         // 2 & 3. إرسال إشعار الـ SMS وجدولة إشعار الواتساب عبر الخدمة الموحدة
+        // إذا أُرسلت الرسالة مسبقاً محلياً أثناء الأوفلاين (already_sent_locally = true)، نتخطى إرسال الـ SMS تماماً لمنع التكرار
+        $effectiveChannel = $alreadySentLocally
+            ? (in_array($channel, ['whatsapp', 'both'], true) ? 'whatsapp' : 'none')
+            : $channel;
+
         $notificationResult = app(ParcelArrivalNotificationService::class)->notifyArrival(
             $parcel,
             $office,
-            $channel,
+            $effectiveChannel,
             $smsService
         );
 
-        $isSmsOutOfBalance = $notificationResult['sms_out_of_balance'];
-        $smsSent           = $notificationResult['sms_sent'];
+        $isSmsOutOfBalance = $alreadySentLocally ? false : $notificationResult['sms_out_of_balance'];
+        $smsSent           = $alreadySentLocally ? true : $notificationResult['sms_sent'];
         $whatsappSent      = $notificationResult['whatsapp_sent'];
         $whatsappQueued    = $notificationResult['whatsapp_queued'];
 
@@ -921,9 +933,14 @@ class ParcelController extends Controller
                 'enabled'            => true,
                 'sms_provider'       => 'tiyar_local',
                 'url'                => 'http://127.0.0.1:8080',
-                'username'           => $office->local_sms_username,
-                'password'           => $office->local_sms_password,
+                'username'           => trim((string) $office->local_sms_username),
+                'password'           => trim((string) $office->local_sms_password),
                 'sim_number'         => (int) ($office->local_sms_sim ?: 1),
+                'office_name'        => (string) $office->name,
+                'branch_name'        => (string) ($office->branch_name ?? ''),
+                'sms_template'       => ! empty($office->sms_template)
+                                            ? (string) $office->sms_template
+                                            : ParcelArrivalNotificationService::DEFAULT_SMS_TEMPLATE,
                 'webhook_url'        => route('webhooks.tiyar-sms', $office->id),
                 'webhook_secret'     => $office->ensureLocalSmsWebhookSecret(),
                 'has_cloud_fallback' => ! empty($office->httpsms_api_key) && ! empty($office->httpsms_from_phone),
