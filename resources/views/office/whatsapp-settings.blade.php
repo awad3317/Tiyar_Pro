@@ -69,6 +69,9 @@
         </div>
     </div>
 
+    {{-- بطاقة حالة وإعداد بوابة «تيار SMS» المحلية (تظهر حصرياً لمكاتب tiyar_local) --}}
+    @include('office.parcels.partials.tiyar-local-sms-bar')
+
     {{-- منطقة الربط (رمز QR أو كود الربط بالهاتف) --}}
     <div x-show="showConnectPanel && waState !== 'connected'" x-cloak x-transition
          class="bg-white lg:dark:bg-[#24303F] rounded-2xl border border-slate-200/80 lg:border-gray-200 lg:dark:border-slate-700/60 shadow-sm overflow-hidden lg:max-w-2xl">
@@ -241,6 +244,9 @@ function whatsappSettings() {
             if (window.MursalDB) {
                 await window.MursalDB.open();
                 this.syncQueue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
+            }
+            if (window.TiyarLocalSms) {
+                window.TiyarLocalSms.syncConfig().catch(() => {});
             }
             if (typeof this.watchConnection === 'function') {
                 this.watchConnection(() => this.syncData());

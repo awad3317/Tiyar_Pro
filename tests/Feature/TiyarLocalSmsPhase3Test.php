@@ -133,27 +133,35 @@ class TiyarLocalSmsPhase3Test extends TestCase
         $this->assertSame('offline-msg-002', $parcel2->sms_provider_message_id);
     }
 
-    public function test_office_parcels_view_loads_tiyar_local_sms_script_and_toggles_bar_visibility(): void
+    public function test_office_parcels_is_clean_and_whatsapp_settings_toggles_tiyar_local_sms_card(): void
     {
         $cloudOffice = $this->createHttpsmsOffice('770880311');
         $localOffice = $this->createTiyarLocalOffice('770880312');
 
-        // 1) مكتب httpSMS: السكربت محمّل والشريط مخفي افتراضياً (enabled: false + display: none)
-        $cloudRes = $this->actingAs($cloudOffice, 'office')
+        // 1) صفحة الطرود (/office/parcels): تحمّل السكربت في الخلفية ولا تعرض بطاقة حالة تيار SMS إطلاقاً
+        $parcelsLocalRes = $this->actingAs($localOffice, 'office')
             ->get(route('office.parcels.index'))
             ->assertOk();
 
-        $cloudRes->assertSee('js/tiyar-local-sms.js?v=3', false)
+        $parcelsLocalRes->assertSee('js/tiyar-local-sms.js?v=3', false)
             ->assertSee('js/mursal-core.js?v=25', false)
+            ->assertDontSee('ربط تقارير التسليم (Webhook)');
+
+        // 2) صفحة إعدادات الواتساب لمكتب httpSMS: السكربت محمّل والبطاقة مخفية (enabled: false + display: none)
+        $waCloudRes = $this->actingAs($cloudOffice, 'office')
+            ->get(route('office.whatsapp.index'))
+            ->assertOk();
+
+        $waCloudRes->assertSee('js/tiyar-local-sms.js?v=3', false)
             ->assertSee('enabled: false', false)
             ->assertSee('style="display: none;"', false);
 
-        // 2) مكتب tiyar_local: الشريط مفعل ويعرض زر ربط تقارير التسليم (Webhook) ورقم الشريحة
-        $localRes = $this->actingAs($localOffice, 'office')
-            ->get(route('office.parcels.index'))
+        // 3) صفحة إعدادات الواتساب لمكتب tiyar_local: البطاقة مفعّلة وتعرض زر ربط تقارير التسليم ورقم الشريحة
+        $waLocalRes = $this->actingAs($localOffice, 'office')
+            ->get(route('office.whatsapp.index'))
             ->assertOk();
 
-        $localRes->assertSee('js/tiyar-local-sms.js?v=3', false)
+        $waLocalRes->assertSee('js/tiyar-local-sms.js?v=3', false)
             ->assertSee('enabled: true', false)
             ->assertSee('simNumber: 2', false)
             ->assertSee('ربط تقارير التسليم (Webhook)');
@@ -168,7 +176,7 @@ class TiyarLocalSmsPhase3Test extends TestCase
         $this->assertFileExists($jsPath);
 
         $swContent = file_get_contents($swPath);
-        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v43';", $swContent);
+        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v44';", $swContent);
         $this->assertStringContainsString("'/js/mursal-core.js?v=25'", $swContent);
         $this->assertStringContainsString("'/js/tiyar-local-sms.js?v=3'", $swContent);
         $this->assertStringContainsString("url.pathname.startsWith('/office/local-sms')", $swContent);

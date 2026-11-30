@@ -1,11 +1,11 @@
 @php
-    $barOffice = $currentOffice ?? auth('office')->user();
+    $barOffice = $office ?? $currentOffice ?? auth('office')->user();
     $initialLocalSmsEnabled = (bool) ($barOffice && method_exists($barOffice, 'usesLocalSms') && $barOffice->usesLocalSms());
     $initialSimNumber = (int) ($barOffice?->local_sms_sim ?: 1);
     $initialHasCloudFallback = ! empty($barOffice?->httpsms_api_key) && ! empty($barOffice?->httpsms_from_phone);
 @endphp
 
-<!-- شريط حالة تطبيق «تيار SMS» المحلي — يظهر حصرياً لمكاتب tiyar_local ولا يظهر أبداً لمكاتب httpsms -->
+<!-- بطاقة حالة وإعدادات تطبيق «تيار SMS» المحلي — تظهر حصرياً لمكاتب tiyar_local داخل إعدادات الواتساب ولا تظهر أبداً لمكاتب httpsms -->
 <div x-data="{
         enabled: {{ $initialLocalSmsEnabled ? 'true' : 'false' }},
         checking: {{ $initialLocalSmsEnabled ? 'true' : 'false' }},
@@ -141,89 +141,100 @@
     x-show="enabled"
     x-cloak
     @if (! $initialLocalSmsEnabled) style="display: none;" @endif
-    class="px-3 pt-2.5 lg:px-6 lg:pt-3 print:hidden">
+    class="bg-white lg:dark:bg-[#24303F] rounded-2xl border border-slate-200/80 lg:border-gray-200 lg:dark:border-slate-700/60 shadow-sm overflow-hidden lg:max-w-2xl print:hidden">
 
-    <div class="rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs transition-colors shadow-2xs"
-         :class="connected
-             ? 'bg-emerald-50/80 border-emerald-200/90 text-emerald-900 dark:bg-emerald-500/10 dark:border-emerald-500/30 dark:text-emerald-200'
-             : (checking
-                 ? 'bg-slate-50 border-slate-200 text-slate-700 dark:bg-[#24303F] dark:border-slate-700/60 dark:text-slate-200'
-                 : 'bg-amber-50/90 border-amber-200/90 text-amber-900 dark:bg-amber-500/10 dark:border-amber-500/30 dark:text-amber-200')">
+    <!-- رأس البطاقة وحالة الاتصال بتطبيق تيار SMS -->
+    <div class="p-4 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+            <div class="w-11 h-11 rounded-xl flex items-center justify-center transition-colors shrink-0"
+                 :class="connected
+                     ? 'bg-emerald-50 text-emerald-600 lg:dark:bg-emerald-500/15 lg:dark:text-emerald-400'
+                     : (checking
+                         ? 'bg-slate-100 text-slate-400 lg:dark:bg-slate-800'
+                         : 'bg-amber-50 text-amber-600 lg:dark:bg-amber-500/15 lg:dark:text-amber-400')">
+                <span class="material-symbols-outlined text-2xl"
+                      :class="checking ? 'animate-spin' : ''"
+                      x-text="checking ? 'sync' : (connected ? 'sms' : 'sms_failed')"></span>
+            </div>
 
-        <!-- يمين الشريط: مؤشر الاتصال + سبب التشخيص عند الفشل + رقم الشريحة -->
-        <div class="flex items-center gap-2 min-w-0">
-            <span class="w-2.5 h-2.5 rounded-full shrink-0"
-                  :class="checking
-                      ? 'bg-amber-400 animate-pulse'
-                      : (connected ? 'bg-emerald-500 ring-4 ring-emerald-500/20' : 'bg-rose-500 ring-4 ring-rose-500/20')"></span>
+            <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <p class="text-sm font-extrabold text-slate-800 lg:dark:text-slate-100"
+                       x-text="checking
+                           ? 'جاري فحص تطبيق تيار SMS...'
+                           : (connected ? 'تيار SMS: متصل على هذا الجوال' : 'تيار SMS: غير متصل')"></p>
 
-            <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-                <span class="font-extrabold truncate"
-                      x-text="checking
-                          ? 'جاري فحص تطبيق تيار SMS...'
-                          : (connected
-                              ? 'تيار SMS: متصل وجاهز (يعمل حتى بدون إنترنت)'
-                              : ('تيار SMS غير متصل' + (healthReason ? ' — ' + healthReason : '')))"></span>
+                    <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-slate-100 text-slate-700 lg:dark:bg-slate-800 lg:dark:text-slate-300 border border-slate-200/80 lg:dark:border-slate-700"
+                          x-text="'شريحة ' + simNumber"></span>
 
-                <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-white/80 dark:bg-slate-800/80 border border-black/5 dark:border-white/10"
-                      x-text="'شريحة ' + simNumber"></span>
+                    <template x-if="!checking && !connected && hasCloudFallback">
+                        <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-sky-50 text-sky-700 border border-sky-200/80 lg:dark:bg-sky-500/15 lg:dark:text-sky-300 lg:dark:border-sky-500/30">
+                            البديل السحابي جاهز
+                        </span>
+                    </template>
+                </div>
 
-                <template x-if="!checking && !connected && hasCloudFallback">
-                    <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-sky-100/90 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300">
-                        البديل السحابي جاهز
-                    </span>
-                </template>
+                <p class="text-[11px] font-bold mt-0.5"
+                   :class="connected
+                       ? 'text-emerald-600 lg:dark:text-emerald-400'
+                       : (checking ? 'text-slate-400' : 'text-rose-500 lg:dark:text-rose-400')"
+                   x-text="checking
+                       ? 'يتم التحقق من الخادم المحلي (127.0.0.1:8080)...'
+                       : (connected
+                           ? 'الإرسال المباشر عبر شريحة الجوال جاهز ويعمل حتى بدون إنترنت'
+                           : (healthReason || 'تأكد من فتح تطبيق تيار SMS وتفعيل الخادم المحلي'))"></p>
             </div>
         </div>
 
-        <!-- يسار الشريط: فحص وتشخيص فوري + زر ربط تقارير التسليم (Webhook) -->
-        <div class="flex items-center gap-1.5 shrink-0 mr-auto">
-            <button type="button"
-                    @click="recheckHealth(true)"
-                    :disabled="checking"
-                    title="إعادة فحص وتشخيص الاتصال بتطبيق تيار SMS"
-                    class="w-7 h-7 rounded-lg bg-white/90 hover:bg-white dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 transition active:scale-95 disabled:opacity-50">
-                <span class="material-symbols-outlined text-[15px]" :class="checking && 'animate-spin'">sync</span>
-            </button>
-
-            <button type="button"
-                    @click="linkWebhooks()"
-                    :disabled="linkingWebhooks"
-                    class="h-7 px-2.5 rounded-lg bg-primary hover:bg-slate-800 text-secondary dark:bg-amber-500 dark:hover:bg-amber-400 dark:text-slate-950 font-extrabold text-[11px] inline-flex items-center gap-1 shadow-2xs transition active:scale-95 disabled:opacity-60">
-                <template x-if="linkingWebhooks">
-                    <span class="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin"></span>
-                </template>
-                <template x-if="!linkingWebhooks">
-                    <span class="material-symbols-outlined text-[14px]" x-text="webhooksLinked ? 'verified' : 'webhook'"></span>
-                </template>
-                <span x-text="linkingWebhooks ? 'جاري الربط...' : 'ربط تقارير التسليم (Webhook)'"></span>
-            </button>
-        </div>
+        <!-- زر تحديث وتشخيص الحالة -->
+        <button type="button"
+                @click="recheckHealth(true)"
+                :disabled="checking"
+                title="إعادة فحص وتشخيص الاتصال بتطبيق تيار SMS"
+                class="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 lg:dark:bg-[#1A222C] lg:dark:border-slate-700 flex items-center justify-center text-slate-400 hover:text-primary lg:dark:hover:text-amber-400 hover:border-primary/30 transition-colors disabled:opacity-50 shrink-0">
+            <span class="material-symbols-outlined text-base" :class="checking ? 'animate-spin' : ''">refresh</span>
+        </button>
     </div>
 
-    <!-- صندوق نسخ مفتاح التوقيع اليدوي (يظهر فقط إن لم يدعم إصدار التطبيق PATCH /settings تلقائياً) -->
-    <div x-show="manualSecretBox && webhookSecret"
-         x-cloak
-         class="mt-1.5 rounded-xl bg-white dark:bg-[#24303F] border border-amber-300 dark:border-amber-500/40 p-2.5 text-[11px] space-y-1.5 shadow-xs">
-        <div class="flex items-center justify-between gap-2">
-            <p class="font-extrabold text-slate-800 dark:text-slate-100">
-                انسخ مفتاح التوقيع والصقه في إعدادات تطبيق «تيار SMS» (Webhooks → Signing Key):
-            </p>
-            <button type="button"
-                    @click="manualSecretBox = false"
-                    class="text-slate-400 hover:text-slate-600 text-xs font-bold px-1">✕</button>
-        </div>
-        <div class="flex items-center gap-1.5">
-            <input type="text"
-                   readonly
-                   :value="webhookSecret"
-                   dir="ltr"
-                   class="flex-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 font-mono text-[11px] text-slate-700 dark:text-slate-200 select-all outline-none">
-            <button type="button"
-                    @click="copySigningKey()"
-                    class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shrink-0 transition">
-                <span x-text="secretCopied ? 'تم النسخ ✓' : 'نسخ المفتاح'"></span>
-            </button>
+    <!-- زر ربط تقارير التسليم (Webhook) -->
+    <div class="border-t border-slate-100 lg:dark:border-slate-700/60 p-3 flex flex-col gap-2.5">
+        <button type="button"
+                @click="linkWebhooks()"
+                :disabled="linkingWebhooks"
+                class="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-primary hover:bg-slate-800 text-secondary lg:dark:bg-amber-500 lg:dark:hover:bg-amber-400 lg:dark:text-slate-950 text-xs font-extrabold transition-colors disabled:opacity-60 shadow-xs">
+            <template x-if="linkingWebhooks">
+                <span class="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin"></span>
+            </template>
+            <template x-if="!linkingWebhooks">
+                <span class="material-symbols-outlined text-base" x-text="webhooksLinked ? 'verified' : 'webhook'"></span>
+            </template>
+            <span x-text="linkingWebhooks ? 'جاري ربط تقارير التسليم...' : 'ربط تقارير التسليم (Webhook)'"></span>
+        </button>
+
+        <!-- صندوق نسخ مفتاح التوقيع اليدوي (يظهر فقط إن لم يدعم إصدار التطبيق PATCH /settings تلقائياً) -->
+        <div x-show="manualSecretBox && webhookSecret"
+             x-cloak
+             class="rounded-xl bg-amber-50/70 lg:dark:bg-[#1A222C] border border-amber-300 lg:dark:border-amber-500/40 p-2.5 text-[11px] space-y-1.5">
+            <div class="flex items-center justify-between gap-2">
+                <p class="font-extrabold text-slate-800 lg:dark:text-slate-100">
+                    انسخ مفتاح التوقيع والصقه في إعدادات تطبيق «تيار SMS» (Webhooks → Signing Key):
+                </p>
+                <button type="button"
+                        @click="manualSecretBox = false"
+                        class="text-slate-400 hover:text-slate-600 text-xs font-bold px-1">✕</button>
+            </div>
+            <div class="flex items-center gap-1.5">
+                <input type="text"
+                       readonly
+                       :value="webhookSecret"
+                       dir="ltr"
+                       class="flex-1 rounded-lg bg-white lg:dark:bg-slate-900 border border-slate-200 lg:dark:border-slate-700 px-2.5 py-1.5 font-mono text-[11px] text-slate-700 lg:dark:text-slate-200 select-all outline-none">
+                <button type="button"
+                        @click="copySigningKey()"
+                        class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shrink-0 transition">
+                    <span x-text="secretCopied ? 'تم النسخ ✓' : 'نسخ المفتاح'"></span>
+                </button>
+            </div>
         </div>
     </div>
 </div>
