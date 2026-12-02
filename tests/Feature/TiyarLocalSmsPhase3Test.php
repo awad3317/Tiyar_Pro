@@ -176,7 +176,7 @@ class TiyarLocalSmsPhase3Test extends TestCase
         $this->assertFileExists($jsPath);
 
         $swContent = file_get_contents($swPath);
-        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v44';", $swContent);
+        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v45';", $swContent);
         $this->assertStringContainsString("'/js/mursal-core.js?v=25'", $swContent);
         $this->assertStringContainsString("'/js/tiyar-local-sms.js?v=3'", $swContent);
         $this->assertStringContainsString("url.pathname.startsWith('/office/local-sms')", $swContent);

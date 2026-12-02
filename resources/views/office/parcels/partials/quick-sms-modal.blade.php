@@ -277,6 +277,111 @@
         isClosing: false,
         isWaConnected: {{ $isWaConnected ? 'true' : 'false' }},
         waStatusChecked: false,
+        supportsContactPicker: (typeof navigator !== 'undefined' && 'contacts' in navigator && 'ContactsManager' in window),
+        isPickingContact: false,
+        contactPhoneChoices: [],
+        contactPickedName: '',
+
+        extractYemeniPhone(rawTel) {
+            let digits = this.normalizeText(String(rawTel || '')).replace(/\D/g, '');
+            if (!digits) return null;
+            if (digits.startsWith('00967')) {
+                digits = digits.slice(5);
+            } else if (digits.startsWith('967') && digits.length >= 12) {
+                digits = digits.slice(3);
+            }
+            if (digits.startsWith('0') && digits.length === 10) {
+                digits = digits.slice(1);
+            }
+            if (digits.length > 9) {
+                const last9 = digits.slice(-9);
+                if (/^7[01378]\d{7}$/.test(last9)) {
+                    digits = last9;
+                }
+            }
+            return /^7[01378]\d{7}$/.test(digits) ? digits : null;
+        },
+
+        applyPickedContact(phone, name = '') {
+            this.quickSms.phone = phone;
+            if (name) {
+                this.quickSms.recipientName = name;
+            }
+            this.contactPhoneChoices = [];
+            this.contactPickedName = '';
+            this.favSearchField = null;
+            this.$nextTick(() => {
+                if (this.$refs.streamingSlotInput) {
+                    this.$refs.streamingSlotInput.focus();
+                } else if (this.$refs.streamingDescInput) {
+                    this.$refs.streamingDescInput.focus();
+                    this.$refs.streamingDescInput.select?.();
+                }
+            });
+        },
+
+        async pickFromDeviceContacts() {
+            if (!this.supportsContactPicker || this.isPickingContact || this.isClosing) return;
+            this.isPickingContact = true;
+            this.contactPhoneChoices = [];
+            this.favSearchField = null;
+
+            try {
+                let props = ['name', 'tel'];
+                if (typeof navigator.contacts.getProperties === 'function') {
+                    const supported = await navigator.contacts.getProperties().catch(() => ['name', 'tel']);
+                    if (Array.isArray(supported) && supported.length) {
+                        props = ['name', 'tel'].filter((p) => supported.includes(p));
+                        if (!props.includes('tel')) props = ['tel'];
+                    }
+                }
+
+                const contacts = await navigator.contacts.select(props, { multiple: false });
+                if (!Array.isArray(contacts) || contacts.length === 0) {
+                    return;
+                }
+
+                const picked = contacts[0] || {};
+                const rawName = Array.isArray(picked.name) ? (picked.name[0] || '') : (picked.name || '');
+                const cleanName = String(rawName || '').trim();
+                const rawTels = Array.isArray(picked.tel) ? picked.tel : (picked.tel ? [picked.tel] : []);
+
+                if (rawTels.length === 0) {
+                    this.showFeedback('جهة الاتصال المختارة لا تحتوي على رقم هاتف مسجّل.', true);
+                    return;
+                }
+
+                const uniqueValidPhones = [];
+                for (const t of rawTels) {
+                    const valid = this.extractYemeniPhone(t);
+                    if (valid && !uniqueValidPhones.includes(valid)) {
+                        uniqueValidPhones.push(valid);
+                    }
+                }
+
+                if (uniqueValidPhones.length === 0) {
+                    this.showFeedback('الرقم المختار ليس رقم جوال يمني صالح (يجب أن يبدأ بـ 7 ويتكون من 9 أرقام).', true);
+                    return;
+                }
+
+                if (uniqueValidPhones.length === 1) {
+                    this.applyPickedContact(uniqueValidPhones[0], cleanName);
+                    return;
+                }
+
+                // إذا كان للاسم أكثر من رقم يمني مختلف في الهاتف، نعرض قائمة سريعة للاختيار بلمسة واحدة
+                this.contactPickedName = cleanName;
+                this.contactPhoneChoices = uniqueValidPhones;
+            } catch (err) {
+                if (err?.name !== 'AbortError' && err?.name !== 'InvalidStateError') {
+                    console.warn('Contact picker error:', err);
+                    this.showFeedback('تعذر فتح جهات الاتصال على هذا الجهاز.', true);
+                }
+            } finally {
+                this.isPickingContact = false;
+            }
+        },
+
         checkWhatsAppStatus() {
             if (!navigator.onLine) {
                 this.waStatusChecked = true;
@@ -309,7 +414,7 @@
     x-show="quickSms.open" 
     x-cloak 
     class="fixed inset-0 z-50 flex flex-col bg-white lg:dark:bg-slate-950/60"
-    @open-quick-sms.window="isClosing = false; checkWhatsAppStatus(); loadLocalFavorites(); syncFavorites(); openQuickSmsModal()"
+    @open-quick-sms.window="isClosing = false; contactPhoneChoices = []; contactPickedName = ''; checkWhatsAppStatus(); loadLocalFavorites(); syncFavorites(); openQuickSmsModal()"
     @keydown.escape.window="if (quickSms.open && !isClosing && streamingPendingCount === 0) resetQuickSms()">
 
     {{-- خلفية التعتيم للشاشات الكبيرة (Desktop) --}}
@@ -427,27 +532,40 @@
                     <div
                         class="relative rounded-2xl border border-slate-200 bg-slate-50/80 focus-within:bg-white lg:dark:bg-[#1A222C] lg:dark:border-slate-700 lg:dark:focus-within:bg-[#1A222C] focus-within:border-secondary focus-within:ring-2 focus-within:ring-secondary/20 transition-all">
 
-                        {{-- علم اليمن ومؤشر الحالة معاً في الجهة اليمنى --}}
+                        {{-- زر اختيار رقم من جهات اتصال الهاتف (أندرويد PWA) + علم اليمن ومؤشر الحالة في الجهة اليمنى --}}
                         <div
-                            class="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 select-none pointer-events-none">
-                            <span class="text-xs font-bold">🇾🇪</span>
+                            class="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1 select-none z-10">
+
+                            {{-- أيقونة جهات الاتصال (تظهر تلقائياً على جوالات الأندرويد الداعمة لـ Contact Picker API) --}}
+                            <button type="button"
+                                x-show="supportsContactPicker"
+                                x-cloak
+                                @mousedown.prevent
+                                @click="pickFromDeviceContacts()"
+                                :disabled="isClosing || isPickingContact"
+                                title="اختيار رقم من جهات اتصال الهاتف"
+                                class="w-7 h-7 rounded-xl bg-secondary/15 hover:bg-secondary/25 active:scale-95 text-amber-700 border border-secondary/30 flex items-center justify-center transition-all disabled:opacity-40">
+                                <span class="material-symbols-outlined text-[16px]">contacts</span>
+                            </button>
+
+                            <span class="text-xs font-bold pointer-events-none px-0.5">🇾🇪</span>
 
                             {{-- علامة الصح أو الخطأ بجانب العلم مباشرة --}}
                             <template x-if="quickSms.phone.length === 9 && /^7[01378]/.test(normalizeText(quickSms.phone))">
                                 <span
-                                    class="material-symbols-outlined text-base text-emerald-500 flex items-center">check_circle</span>
+                                    class="material-symbols-outlined text-base text-emerald-500 flex items-center pointer-events-none">check_circle</span>
                             </template>
                             <template
                                 x-if="quickSms.phone.length > 0 && (quickSms.phone.length < 9 || !/^7[01378]/.test(normalizeText(quickSms.phone)))">
                                 <span
-                                    class="material-symbols-outlined text-base text-rose-400 flex items-center">error</span>
+                                    class="material-symbols-outlined text-base text-rose-400 flex items-center pointer-events-none">error</span>
                             </template>
                         </div>
 
                         <input type="tel" id="streaming-phone-input" x-model="quickSms.phone" :disabled="isClosing"
                             @focus="favSearchField = 'phone'"
                             @blur="if (favSearchField === 'phone') favSearchField = null"
-                            @input="favSearchField = 'phone'; quickSms.phone = normalizeText(quickSms.phone).replace(/\D/g, '').substring(0, 9)"
+                            @input="contactPhoneChoices = []; favSearchField = 'phone'; quickSms.phone = normalizeText(quickSms.phone).replace(/\D/g, '').substring(0, 9)"
                             @keydown.enter.prevent="
                            if (!isClosing && quickSms.phone.length === 9 && /^7[01378]/.test(normalizeText(quickSms.phone))) {
                                favSearchField = null;
@@ -458,7 +576,10 @@
                                }
                            }
                         " dir="ltr" inputmode="numeric" maxlength="9" autocomplete="off"
-                            class="w-full py-2 {{ $hasSlotNumberFeature ? 'px-3 pr-14' : 'px-4 pr-16' }} text-sm font-mono font-bold text-slate-800 lg:dark:text-slate-100 bg-transparent outline-none placeholder:text-slate-300 lg:dark:placeholder:text-slate-500 placeholder:font-normal disabled:opacity-50"
+                            :class="supportsContactPicker
+                                ? '{{ $hasSlotNumberFeature ? 'pl-2.5 pr-[5.25rem]' : 'pl-4 pr-24' }}'
+                                : '{{ $hasSlotNumberFeature ? 'px-3 pr-14' : 'px-4 pr-16' }}'"
+                            class="w-full py-2 text-sm font-mono font-bold text-slate-800 lg:dark:text-slate-100 bg-transparent outline-none placeholder:text-slate-300 lg:dark:placeholder:text-slate-500 placeholder:font-normal disabled:opacity-50"
                             placeholder="7XXXXXXXX" />
                     </div>
                 </div>
@@ -498,6 +619,29 @@
                     </div>
                 </template>
                 @endif
+
+                {{-- قائمة سريعة لاختيار الرقم إذا كان لجهة الاتصال المختارة أكثر من رقم جوال يمني --}}
+                <template x-if="contactPhoneChoices.length > 1">
+                    <div @click.outside="contactPhoneChoices = []"
+                         class="absolute left-0 right-0 top-full mt-1 z-30 bg-white lg:dark:bg-[#24303F] rounded-2xl border border-amber-300 lg:dark:border-amber-500/40 shadow-xl overflow-hidden">
+                        <div class="px-3 py-1.5 bg-amber-50/80 border-b border-amber-100 flex items-center justify-between">
+                            <span class="text-[11px] font-extrabold text-amber-900 truncate"
+                                  x-text="contactPickedName ? ('اختر رقماً لـ: ' + contactPickedName) : 'اختر الرقم المطلوب'"></span>
+                            <button type="button" @click="contactPhoneChoices = []" class="text-amber-700 text-xs font-bold px-1">✕</button>
+                        </div>
+                        <template x-for="num in contactPhoneChoices" :key="'cp-' + num">
+                            <button type="button"
+                                    @click="applyPickedContact(num, contactPickedName)"
+                                    class="w-full flex items-center justify-between px-3.5 py-2.5 hover:bg-amber-50 active:bg-amber-100 border-b border-slate-100 last:border-b-0 transition-colors">
+                                <span class="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                                    <span class="material-symbols-outlined text-[16px] text-secondary">phone_iphone</span>
+                                    <span x-text="contactPickedName || 'رقم جوال'"></span>
+                                </span>
+                                <span class="text-xs font-mono font-extrabold text-primary dir-ltr" x-text="num"></span>
+                            </button>
+                        </template>
+                    </div>
+                </template>
             </div>
 
             {{-- 2. صف نوع الطرد + اسم المستلم (اختياري) --}}
