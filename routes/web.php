@@ -8,6 +8,7 @@ use App\Http\Controllers\Office\ParcelController;
 use App\Http\Controllers\Office\OutgoingParcelController;
 use App\Http\Controllers\Office\IncomingTransitParcelController;
 use App\Http\Controllers\Office\WhatsAppSettingsController;
+use App\Http\Controllers\Office\BulkWhatsAppController;
 use App\Http\Controllers\Office\FavoriteCustomerController;
 use App\Http\Controllers\Office\Auth\LoginController;
 use App\Http\Controllers\Office\ExternalPartnerLinkController;
@@ -207,6 +208,18 @@ Route::prefix('office')->name('office.')->group(function () {
                 Route::post('/{externalPartnerLink}/toggle-active', [ExternalPartnerLinkController::class, 'toggleActive'])->name('toggle-active');
                 Route::post('/{externalPartnerLink}/regenerate-token', [ExternalPartnerLinkController::class, 'regenerateToken'])->name('regenerate-token');
                 Route::delete('/{externalPartnerLink}', [ExternalPartnerLinkController::class, 'destroy'])->name('destroy');
+            });
+
+        // تبويب الإرسال الجماعي السريع للواتساب (ميزة مؤقتة محمية بـ bulk_whatsapp_tab)
+        Route::middleware('office.feature:bulk_whatsapp_tab')
+            ->prefix('bulk-whatsapp')
+            ->name('bulk_whatsapp.')
+            ->group(function () {
+                Route::get('/', [BulkWhatsAppController::class, 'index'])->name('index');
+                Route::get('/queue-status', [BulkWhatsAppController::class, 'queueStatus'])->name('queue_status');
+                Route::get('/preview-variant', [BulkWhatsAppController::class, 'previewVariant'])->name('preview_variant');
+                Route::post('/send', [BulkWhatsAppController::class, 'send'])->name('send');
+                Route::post('/cancel-pending', [BulkWhatsAppController::class, 'cancelPending'])->name('cancel_pending');
             });
 
         // إعدادات الواتساب (Evolution API)

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mursal-pwa-v45';
+const CACHE_NAME = 'mursal-pwa-v46';
 
 const GOOGLE_FONTS_CSS = 'https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&display=swap';
 
@@ -295,6 +295,7 @@ self.addEventListener('fetch', (event) => {
         (url.pathname.startsWith('/office/shipments') && !isSentShipmentsAppShell) ||
         url.pathname.startsWith('/office/global-search') ||
         url.pathname.startsWith('/office/local-sms') ||
+        url.pathname.startsWith('/office/bulk-whatsapp') ||
         url.pathname.includes('/login') ||
         url.pathname.includes('/logout') ||
         url.pathname.includes('/api/') ||

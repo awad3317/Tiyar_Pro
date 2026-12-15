@@ -2,12 +2,14 @@
 
 namespace App\Services;
 
+use App\Models\BulkWhatsAppMessage;
 use App\Models\Office;
 use App\Models\Parcel;
 use Carbon\Carbon;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * جدولة إشعارات الواتساب لكل مكتب بشكل مستقل مع فواصل عشوائية واستراحات بشرية
@@ -29,6 +31,13 @@ class WhatsAppQueueScheduler
     private const BREAK_EVERY = 15;
     private const BREAK_MIN = 480;
     private const BREAK_MAX = 900;
+
+    // إعدادات أكثر تحفظاً وأماناً للحملات الإعلانية الجماعية لمنع الحظر
+    private const CAMPAIGN_GAP_MIN = 80;
+    private const CAMPAIGN_GAP_MAX = 165;
+    private const CAMPAIGN_BREAK_EVERY = 12;
+    private const CAMPAIGN_BREAK_MIN = 540;
+    private const CAMPAIGN_BREAK_MAX = 960;
 
     public function __construct(protected WhatsAppService $whatsAppService) {}
 
@@ -107,7 +116,245 @@ class WhatsAppQueueScheduler
     }
 
     /**
-     * حساب الموعد التالي في طابور المكتب.
+     * جدولة دفعة كبيرة من الطرود (مثلاً 100 طرد) دفعة واحدة داخل قفل واحد للمكتب
+     * بنفس الفواصل العشوائية والاستراحات البشرية لمنع الحظر وبأعلى سرعة استجابة.
+     *
+     * @param  iterable<Parcel>  $parcels
+     * @return array{queued_count: int, first_scheduled_at: ?Carbon, last_scheduled_at: ?Carbon, reason: ?string}
+     */
+    public function scheduleBatchForParcels(iterable $parcels, Office $office): array
+    {
+        $parcelList = [];
+        foreach ($parcels as $parcel) {
+            if ($parcel instanceof Parcel) {
+                $parcelList[] = $parcel;
+            }
+        }
+
+        if (empty($parcelList)) {
+            return [
+                'queued_count'       => 0,
+                'first_scheduled_at' => null,
+                'last_scheduled_at'  => null,
+                'reason'             => 'empty',
+            ];
+        }
+
+        $officeId = (int) $office->id;
+        $reason = null;
+
+        if (! $this->whatsAppService->forOffice($office)->isConfigured()) {
+            $reason = 'not_configured';
+        } elseif ($this->isOfficeOffline($officeId)) {
+            $reason = 'offline';
+        }
+
+        if ($reason !== null) {
+            foreach ($parcelList as $parcel) {
+                $parcel->forceFill([
+                    'whatsapp_status'       => 'sent',
+                    'whatsapp_scheduled_at' => null,
+                ])->save();
+            }
+
+            return [
+                'queued_count'       => 0,
+                'first_scheduled_at' => null,
+                'last_scheduled_at'  => null,
+                'reason'             => $reason,
+            ];
+        }
+
+        $assignBatch = function () use ($parcelList, $officeId): array {
+            $now = now();
+            $excludeIds = array_map(fn (Parcel $p) => (string) $p->id, $parcelList);
+
+            $upcoming = Parcel::query()
+                ->where('office_id', $officeId)
+                ->where('whatsapp_status', 'pending')
+                ->where('whatsapp_scheduled_at', '>', $now)
+                ->whereNotIn('id', $excludeIds);
+
+            $lastScheduledRaw = (clone $upcoming)->max('whatsapp_scheduled_at');
+            $queuedCount = (int) (clone $upcoming)->count();
+
+            $cursor = $lastScheduledRaw ? Carbon::parse($lastScheduledRaw) : null;
+            $firstAt = null;
+            $lastAt = null;
+
+            foreach ($parcelList as $parcel) {
+                if ($cursor === null) {
+                    $slot = $now->copy()->addSeconds(random_int(self::FIRST_MIN, self::FIRST_MAX));
+                } else {
+                    $slot = $cursor->copy()->addSeconds(random_int(self::GAP_MIN, self::GAP_MAX));
+                    if ($queuedCount > 0 && $queuedCount % self::BREAK_EVERY === 0) {
+                        $slot->addSeconds(random_int(self::BREAK_MIN, self::BREAK_MAX));
+                    }
+                }
+
+                $parcel->forceFill([
+                    'whatsapp_status'       => 'pending',
+                    'whatsapp_scheduled_at' => $slot,
+                ])->save();
+
+                if ($firstAt === null) {
+                    $firstAt = $slot->copy();
+                }
+                $lastAt = $slot->copy();
+                $cursor = $slot;
+                $queuedCount++;
+            }
+
+            return [
+                'queued_count'       => count($parcelList),
+                'first_scheduled_at' => $firstAt,
+                'last_scheduled_at'  => $lastAt,
+                'reason'             => null,
+            ];
+        };
+
+        try {
+            return Cache::lock("wa_schedule_office_{$officeId}", 15)->block(8, $assignBatch);
+        } catch (LockTimeoutException $e) {
+            Log::warning("WhatsAppQueueScheduler: batch lock timeout for office {$officeId}, scheduling without lock.");
+
+            return $assignBatch();
+        }
+    }
+
+    /**
+     * جدولة دفعة أرقام لحملة الواتساب الإعلانية الثابتة في جدول bulk_whatsapp_messages المستقل
+     * بنفس قفل المكتب الموحد لمنع تداخلها مع إشعارات الطرود في نفس الدقيقة.
+     *
+     * @param  array<int, string>  $phones
+     * @return array{queued_count: int, first_scheduled_at: ?Carbon, last_scheduled_at: ?Carbon, reason: ?string}
+     */
+    public function scheduleCampaignPhones(array $phones, Office $office): array
+    {
+        if (empty($phones)) {
+            return [
+                'queued_count'       => 0,
+                'first_scheduled_at' => null,
+                'last_scheduled_at'  => null,
+                'reason'             => 'empty',
+            ];
+        }
+
+        $officeId = (int) $office->id;
+
+        if (! $this->whatsAppService->forOffice($office)->isConfigured()) {
+            return [
+                'queued_count'       => 0,
+                'first_scheduled_at' => null,
+                'last_scheduled_at'  => null,
+                'reason'             => 'not_configured',
+            ];
+        }
+
+        if ($this->isOfficeOffline($officeId)) {
+            return [
+                'queued_count'       => 0,
+                'first_scheduled_at' => null,
+                'last_scheduled_at'  => null,
+                'reason'             => 'offline',
+            ];
+        }
+
+        $assignCampaign = function () use ($phones, $officeId): array {
+            $now = now();
+
+            $lastParcelRaw = Parcel::query()
+                ->where('office_id', $officeId)
+                ->where('whatsapp_status', 'pending')
+                ->where('whatsapp_scheduled_at', '>', $now)
+                ->max('whatsapp_scheduled_at');
+
+            $parcelPendingCount = (int) Parcel::query()
+                ->where('office_id', $officeId)
+                ->where('whatsapp_status', 'pending')
+                ->where('whatsapp_scheduled_at', '>', $now)
+                ->count();
+
+            $lastCampaignRaw = BulkWhatsAppMessage::query()
+                ->where('office_id', $officeId)
+                ->where('status', 'pending')
+                ->where('scheduled_at', '>', $now)
+                ->max('scheduled_at');
+
+            $campaignPendingCount = (int) BulkWhatsAppMessage::query()
+                ->where('office_id', $officeId)
+                ->where('status', 'pending')
+                ->where('scheduled_at', '>', $now)
+                ->count();
+
+            $cursor = null;
+            if ($lastParcelRaw && $lastCampaignRaw) {
+                $pTime = Carbon::parse($lastParcelRaw);
+                $cTime = Carbon::parse($lastCampaignRaw);
+                $cursor = $pTime->greaterThan($cTime) ? $pTime : $cTime;
+            } elseif ($lastParcelRaw) {
+                $cursor = Carbon::parse($lastParcelRaw);
+            } elseif ($lastCampaignRaw) {
+                $cursor = Carbon::parse($lastCampaignRaw);
+            }
+
+            $queuedCount = $parcelPendingCount + $campaignPendingCount;
+            $firstAt = null;
+            $lastAt = null;
+            $rows = [];
+
+            foreach ($phones as $phone) {
+                if ($cursor === null) {
+                    $slot = $now->copy()->addSeconds(random_int(25, 50));
+                } else {
+                    $slot = $cursor->copy()->addSeconds(random_int(self::CAMPAIGN_GAP_MIN, self::CAMPAIGN_GAP_MAX));
+                    if ($queuedCount > 0 && $queuedCount % self::CAMPAIGN_BREAK_EVERY === 0) {
+                        $slot->addSeconds(random_int(self::CAMPAIGN_BREAK_MIN, self::CAMPAIGN_BREAK_MAX));
+                    }
+                }
+
+                $rows[] = [
+                    'office_id'       => $officeId,
+                    'recipient_phone' => $phone,
+                    'status'          => 'pending',
+                    'scheduled_at'    => $slot->toDateTimeString(),
+                    'sent_at'         => null,
+                    'error_message'   => null,
+                    'created_at'      => $now->toDateTimeString(),
+                    'updated_at'      => $now->toDateTimeString(),
+                ];
+
+                if ($firstAt === null) {
+                    $firstAt = $slot->copy();
+                }
+                $lastAt = $slot->copy();
+                $cursor = $slot;
+                $queuedCount++;
+            }
+
+            foreach (array_chunk($rows, 100) as $chunk) {
+                BulkWhatsAppMessage::insert($chunk);
+            }
+
+            return [
+                'queued_count'       => count($rows),
+                'first_scheduled_at' => $firstAt,
+                'last_scheduled_at'  => $lastAt,
+                'reason'             => null,
+            ];
+        };
+
+        try {
+            return Cache::lock("wa_schedule_office_{$officeId}", 15)->block(8, $assignCampaign);
+        } catch (LockTimeoutException $e) {
+            Log::warning("WhatsAppQueueScheduler: campaign lock timeout for office {$officeId}, scheduling without lock.");
+
+            return $assignCampaign();
+        }
+    }
+
+    /**
+     * حساب الموعد التالي في طابور المكتب (يراعي طابور الطرود وطابور الحملة معاً لمنع التزاحم).
      */
     private function nextSlotForOffice(int $officeId, string $excludeParcelId): Carbon
     {
@@ -119,15 +366,35 @@ class WhatsAppQueueScheduler
             ->where('whatsapp_scheduled_at', '>', $now)
             ->where('id', '!=', $excludeParcelId);
 
-        $lastScheduled = (clone $upcoming)->max('whatsapp_scheduled_at');
+        $lastParcelScheduled = (clone $upcoming)->max('whatsapp_scheduled_at');
+        $queuedCount = (int) (clone $upcoming)->count();
+
+        $lastCampaignScheduled = null;
+        if (Schema::hasTable('bulk_whatsapp_messages')) {
+            $campaignUpcoming = BulkWhatsAppMessage::query()
+                ->where('office_id', $officeId)
+                ->where('status', 'pending')
+                ->where('scheduled_at', '>', $now);
+            $lastCampaignScheduled = (clone $campaignUpcoming)->max('scheduled_at');
+            $queuedCount += (int) (clone $campaignUpcoming)->count();
+        }
+
+        $lastScheduled = null;
+        if ($lastParcelScheduled && $lastCampaignScheduled) {
+            $pTime = Carbon::parse($lastParcelScheduled);
+            $cTime = Carbon::parse($lastCampaignScheduled);
+            $lastScheduled = $pTime->greaterThan($cTime) ? $pTime : $cTime;
+        } elseif ($lastParcelScheduled) {
+            $lastScheduled = Carbon::parse($lastParcelScheduled);
+        } elseif ($lastCampaignScheduled) {
+            $lastScheduled = Carbon::parse($lastCampaignScheduled);
+        }
 
         if (! $lastScheduled) {
             return $now->copy()->addSeconds(random_int(self::FIRST_MIN, self::FIRST_MAX));
         }
 
-        $queuedCount = (clone $upcoming)->count();
-
-        $slot = Carbon::parse($lastScheduled)->addSeconds(random_int(self::GAP_MIN, self::GAP_MAX));
+        $slot = $lastScheduled->copy()->addSeconds(random_int(self::GAP_MIN, self::GAP_MAX));
 
         // استراحة بشرية بعد كل 15 رسالة متتالية في طابور المكتب لكسر النمط الآلي
         if ($queuedCount > 0 && $queuedCount % self::BREAK_EVERY === 0) {

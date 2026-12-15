@@ -5,6 +5,7 @@
     $hasSentShipments = $officeUser && $officeUser->hasFeature('sent_shipments');
     $hasExternalLinks = $officeUser && $officeUser->hasFeature('external_partner_links');
     $hasVip = $officeUser && $officeUser->hasFeature('vip_customers_tab');
+    $hasBulkWhatsapp = $officeUser && $officeUser->hasFeature('bulk_whatsapp_tab');
 
     $isDashboard = request()->routeIs('office.dashboard');
     $isIncoming = request()->routeIs('office.parcels.*');
@@ -18,6 +19,7 @@
     $isAnyShipments = $isShipmentsSent || $isShipmentsReceived || $isExternalLinks;
 
     $isFavoriteCustomers = request()->routeIs('office.favorite_customers.*');
+    $isBulkWhatsapp = request()->routeIs('office.bulk_whatsapp.*');
 
     $transitUrl = \Illuminate\Support\Facades\Route::has('office.transit-parcels.index')
         ? route('office.transit-parcels.index')
@@ -493,6 +495,14 @@
             <a href="{{ route('office.favorite_customers.index') }}" data-nav-label="العملاء المميزين" class="flex flex-col items-center font-bold text-[10px] transition-colors {{ $isFavoriteCustomers ? 'text-primary' : 'text-slate-400 hover:text-primary' }}">
                 <span class="material-symbols-outlined text-2xl {{ $isFavoriteCustomers ? 'text-secondary' : '' }}">stars</span>
                 <span class="mt-0.5">المميزون</span>
+            </a>
+        @endif
+
+        @if($hasBulkWhatsapp)
+            <!-- 5. واتساب جماعي سريع (ميزة مؤقتة لبعض المكاتب) -->
+            <a href="{{ route('office.bulk_whatsapp.index') }}" data-nav-label="واتساب جماعي" class="flex flex-col items-center font-bold text-[10px] transition-colors {{ $isBulkWhatsapp ? 'text-primary' : 'text-slate-400 hover:text-primary' }}">
+                <span class="material-symbols-outlined text-2xl {{ $isBulkWhatsapp ? 'text-secondary' : 'text-emerald-600/80' }}">perm_phone_msg</span>
+                <span class="mt-0.5">واتساب جماعي</span>
             </a>
         @endif
 

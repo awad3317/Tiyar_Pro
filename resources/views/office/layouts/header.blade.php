@@ -43,6 +43,8 @@
     } elseif (request()->routeIs('office.external-partner-links.*')) {
         $desktopPageTitle = 'روابط المكاتب الخارجية';
         $desktopInitialCount = isset($links) && is_countable($links) ? count($links) : null;
+    } elseif (request()->routeIs('office.bulk_whatsapp.*')) {
+        $desktopPageTitle = 'إرسال واتساب جماعي سريع';
     } elseif (request()->routeIs('office.whatsapp.*')) {
         $desktopPageTitle = 'إعدادات الواتساب';
     } elseif (request()->routeIs('office.dashboard')) {

@@ -8,6 +8,7 @@
     $sbHasSentShipments = $sbOffice && $sbOffice->hasFeature('sent_shipments');
     $sbHasExternalLinks = $sbOffice && $sbOffice->hasFeature('external_partner_links');
     $sbHasVip = $sbOffice && $sbOffice->hasFeature('vip_customers_tab');
+    $sbHasBulkWhatsapp = $sbOffice && $sbOffice->hasFeature('bulk_whatsapp_tab');
 
     $sbIsDashboard = request()->routeIs('office.dashboard');
     $sbIsIncoming = request()->routeIs('office.parcels.*');
@@ -17,6 +18,7 @@
     $sbIsShipmentsReceived = request()->routeIs('office.shipments.received.*');
     $sbIsExternalLinks = request()->routeIs('office.external-partner-links.*');
     $sbIsVip = request()->routeIs('office.favorite_customers.*');
+    $sbIsBulkWhatsapp = request()->routeIs('office.bulk_whatsapp.*');
     $sbIsWhatsapp = request()->routeIs('office.whatsapp.*');
 
     $sbTransitCount = null;
@@ -263,6 +265,19 @@
                     <span class="material-symbols-outlined text-xl shrink-0 {{ $sbIsVip ? 'text-[#F59E0B]' : 'text-amber-300' }}">stars</span>
                     <span class="sb-expanded-only flex-1 truncate">العملاء المميزون</span>
                     <span class="sb-expanded-only text-[9px] px-1.5 py-0.5 rounded {{ $sbIsVip ? 'bg-[#F59E0B]/20 text-amber-300' : 'bg-white/10 text-slate-300' }}">أوفلاين</span>
+                </a>
+            @endif
+
+            @if ($sbHasBulkWhatsapp)
+                <a href="{{ route('office.bulk_whatsapp.index') }}"
+                   data-nav-label="واتساب جماعي"
+                   title="إرسال واتساب جماعي سريع"
+                   class="sb-nav-link relative overflow-hidden flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]/80 {{ $sbIsBulkWhatsapp ? 'bg-[#333A48] text-white border border-white/10 font-extrabold shadow-xs' : 'text-slate-300 hover:bg-white/[0.06] hover:text-white font-bold border border-transparent' }}">
+                    @if ($sbIsBulkWhatsapp)
+                        <span class="absolute right-0 top-1.5 bottom-1.5 w-1 rounded-l-full bg-[#F59E0B]"></span>
+                    @endif
+                    <span class="material-symbols-outlined text-xl shrink-0 {{ $sbIsBulkWhatsapp ? 'text-[#F59E0B]' : 'text-emerald-400' }}">perm_phone_msg</span>
+                    <span class="sb-expanded-only flex-1 truncate">واتساب جماعي سريع</span>
                 </a>
             @endif
 

@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Models\BulkWhatsAppMessage;
 use App\Models\Office;
 use App\Models\Parcel;
 use App\Services\WhatsAppMessageComposer;
@@ -9,6 +10,7 @@ use App\Services\WhatsAppQueueScheduler;
 use App\Services\WhatsAppService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 class ProcessWhatsAppQueue extends Command
 {
@@ -29,12 +31,12 @@ class ProcessWhatsAppQueue extends Command
     ): int {
         $now = now();
 
-        // 1. إغلاق الرسائل التي لم يعد لها معنى (طرد مُسلّم/مُرتجع، أو مضى عليه أكثر من 12 ساعة، أو بلا موعد)
+        // 1. إغلاق الرسائل التي لم يعد لها معنى (طرد مُسلّم/مُرتجع، أو مضى عليه أكثر من 24 ساعة، أو بلا موعد)
         $expired = Parcel::query()
             ->where('whatsapp_status', 'pending')
             ->where(function ($q) use ($now) {
                 $q->whereIn('status', ['delivered', 'returned'])
-                  ->orWhere('created_at', '<', $now->copy()->subHours(12))
+                  ->orWhere('created_at', '<', $now->copy()->subHours(24))
                   ->orWhereNull('whatsapp_scheduled_at');
             })
             ->update(['whatsapp_status' => 'sent', 'whatsapp_sent_at' => $now]);
@@ -43,12 +45,32 @@ class ProcessWhatsAppQueue extends Command
             $this->line("Closed {$expired} stale pending WhatsApp notification(s).");
         }
 
-        // 2. المكاتب التي لديها رسالة مستحقة الآن
-        $officeIds = Parcel::query()
+        // 2. المكاتب التي لديها رسالة مستحقة الآن (من الطرود أو من حملة الواتساب الجماعي)
+        $parcelOfficeIds = Parcel::query()
             ->where('whatsapp_status', 'pending')
             ->where('whatsapp_scheduled_at', '<=', $now)
             ->distinct()
             ->pluck('office_id');
+
+        $hasBulkTable = Schema::hasTable('bulk_whatsapp_messages');
+        $bulkOfficeIds = collect();
+        if ($hasBulkTable) {
+            BulkWhatsAppMessage::query()
+                ->where('status', 'pending')
+                ->where(function ($q) use ($now) {
+                    $q->where('created_at', '<', $now->copy()->subHours(36))
+                        ->orWhereNull('scheduled_at');
+                })
+                ->update(['status' => 'cancelled', 'error_message' => 'انتهت مهلة الجدولة']);
+
+            $bulkOfficeIds = BulkWhatsAppMessage::query()
+                ->where('status', 'pending')
+                ->where('scheduled_at', '<=', $now)
+                ->distinct()
+                ->pluck('office_id');
+        }
+
+        $officeIds = $parcelOfficeIds->merge($bulkOfficeIds)->unique()->values();
 
         if ($officeIds->isEmpty()) {
             return Command::SUCCESS;
@@ -61,7 +83,7 @@ class ProcessWhatsAppQueue extends Command
             $office = $offices->get($officeId);
 
             try {
-                $this->processOffice($officeId, $office, $whatsAppService, $composer, $scheduler);
+                $this->processOffice($officeId, $office, $whatsAppService, $composer, $scheduler, $hasBulkTable);
             } catch (\Throwable $e) {
                 Log::error("whatsapp:process-queue office {$officeId} error: " . $e->getMessage());
                 $this->error("Office {$officeId}: " . $e->getMessage());
@@ -76,18 +98,19 @@ class ProcessWhatsAppQueue extends Command
         ?Office $office,
         WhatsAppService $whatsAppService,
         WhatsAppMessageComposer $composer,
-        WhatsAppQueueScheduler $scheduler
+        WhatsAppQueueScheduler $scheduler,
+        bool $hasBulkTable = false
     ): void {
         $wa = $office ? $whatsAppService->forOffice($office) : null;
 
-        // مكتب محذوف/معطل/غير مهيأ أو واتسابه مفصول حسب الكاش: إلغاء جميع رسائله المستحقة
+        // مكتب محذوف/معطل/غير مهيأ أو واتسابه مفصول حسب الكاش: إلغاء رسائل الطرود المستحقة وإبقاء الحملة معلقة حتى يعود الاتصال
         if (! $office || ! $office->is_active || ! $wa->isConfigured() || $scheduler->isOfficeOffline($officeId)) {
             $cancelled = $this->cancelDueForOffice($officeId);
             $this->warn("Office {$officeId}: WhatsApp unavailable, cancelled {$cancelled} due notification(s).");
             return;
         }
 
-        // قاعدة صارمة: طرد واحد فقط لكل مكتب في هذه الدقيقة
+        // قاعدة صارمة: رسالة واحدة فقط لكل مكتب في هذه الدقيقة (الأولوية لإشعارات الطرود الفعلية، ثم رسالة حملة جماعية)
         $parcel = Parcel::query()
             ->where('office_id', $officeId)
             ->where('whatsapp_status', 'pending')
@@ -96,6 +119,9 @@ class ProcessWhatsAppQueue extends Command
             ->first();
 
         if (! $parcel) {
+            if ($hasBulkTable) {
+                $this->processDueCampaignMessage($officeId, $office, $wa, $composer, $scheduler);
+            }
             return;
         }
 
@@ -104,7 +130,7 @@ class ProcessWhatsAppQueue extends Command
             ->whereKey($parcel->id)
             ->where('whatsapp_status', 'pending')
             ->whereNotIn('status', ['delivered', 'returned'])
-            ->where('created_at', '>=', now()->subHours(12))
+            ->where('created_at', '>=', now()->subHours(24))
             ->update(['whatsapp_status' => 'sent', 'whatsapp_sent_at' => now()]);
 
         if ($claimed === 0) {
@@ -139,6 +165,74 @@ class ProcessWhatsAppQueue extends Command
         Parcel::query()->whereKey($parcel->id)->update(['whatsapp_status' => 'failed']);
         Log::warning("whatsapp:process-queue parcel {$parcel->id} failed: " . ($result['message'] ?? 'unknown'));
         $this->warn("Office {$officeId}: failed parcel {$parcel->id}.");
+    }
+
+    private function processDueCampaignMessage(
+        int $officeId,
+        Office $office,
+        WhatsAppService $wa,
+        WhatsAppMessageComposer $composer,
+        WhatsAppQueueScheduler $scheduler
+    ): void {
+        $campaignItem = BulkWhatsAppMessage::query()
+            ->where('office_id', $officeId)
+            ->where('status', 'pending')
+            ->where('scheduled_at', '<=', now())
+            ->orderBy('scheduled_at')
+            ->first();
+
+        if (! $campaignItem) {
+            return;
+        }
+
+        // حجز ذري للرسالة قبل الإرسال لمنع الإرسال المزدوج تحت أي ظرف
+        $claimed = BulkWhatsAppMessage::query()
+            ->whereKey($campaignItem->id)
+            ->where('status', 'pending')
+            ->update([
+                'status'  => 'sent',
+                'sent_at' => now(),
+            ]);
+
+        if ($claimed === 0) {
+            return;
+        }
+
+        // توليد نسخة متغيرة فريدة ومحمية من الحظر لرسالة الزاجل الثابتة
+        $message = $composer->composeFixedCampaignVariant();
+
+        // محاكاة الكتابة البشرية "يكتب الآن..." لمدة 5 إلى 10 ثوانٍ قبل وصول الرسالة
+        $result = $wa->sendText($campaignItem->recipient_phone, $message, random_int(5000, 10000));
+
+        if (! empty($result['success'])) {
+            $scheduler->markOfficeOnline($officeId);
+            BulkWhatsAppMessage::query()->whereKey($campaignItem->id)->update([
+                'sent_at'       => now(),
+                'error_message' => null,
+            ]);
+            $this->info("Office {$officeId}: sent bulk campaign WhatsApp #{$campaignItem->id}.");
+            return;
+        }
+
+        if ($this->isDisconnectError($result)) {
+            // عند انقطاع جلسة الواتساب نعيد الرسالة إلى pending (لا تضيع الحملة!) حتى يعيد المكتب ربط الجلسة
+            $scheduler->markOfficeOffline($officeId);
+            BulkWhatsAppMessage::query()->whereKey($campaignItem->id)->update([
+                'status'        => 'pending',
+                'sent_at'       => null,
+                'scheduled_at'  => now()->addMinutes(5),
+                'error_message' => 'بانتظار إعادة اتصال جلسة الواتساب',
+            ]);
+            Log::warning("whatsapp:process-queue office {$officeId} disconnected during bulk campaign #{$campaignItem->id}.");
+            return;
+        }
+
+        $errMsg = mb_substr(trim((string) ($result['message'] ?? 'تعذر الإرسال (قد لا يكون الرقم مسجلاً في واتساب)')), 0, 250);
+        BulkWhatsAppMessage::query()->whereKey($campaignItem->id)->update([
+            'status'        => 'failed',
+            'error_message' => $errMsg,
+        ]);
+        Log::warning("whatsapp:process-queue bulk campaign #{$campaignItem->id} failed: {$errMsg}");
     }
 
     private function cancelDueForOffice(int $officeId): int
