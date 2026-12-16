@@ -55,10 +55,11 @@ class ProcessWhatsAppQueue extends Command
         $hasBulkTable = Schema::hasTable('bulk_whatsapp_messages');
         $bulkOfficeIds = collect();
         if ($hasBulkTable) {
+            // لا نلغي أي رسالة مجدولة مستقبلياً مهما كبر حجم الدفعة (حتى لو استمرت عدة أيام)، ونلغي فقط ما فات موعده بأكثر من 7 أيام
             BulkWhatsAppMessage::query()
                 ->where('status', 'pending')
                 ->where(function ($q) use ($now) {
-                    $q->where('created_at', '<', $now->copy()->subHours(36))
+                    $q->where('scheduled_at', '<', $now->copy()->subDays(7))
                         ->orWhereNull('scheduled_at');
                 })
                 ->update(['status' => 'cancelled', 'error_message' => 'انتهت مهلة الجدولة']);

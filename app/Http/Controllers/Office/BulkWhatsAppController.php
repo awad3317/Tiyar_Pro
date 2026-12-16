@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Auth;
 
 class BulkWhatsAppController extends Controller
 {
-    public const MAX_BATCH_SIZE = 200;
+    public const MAX_BATCH_SIZE = 5000;
 
     public function index(
         WhatsAppService $whatsAppService,
@@ -32,13 +32,13 @@ class BulkWhatsAppController extends Controller
 
         return response()
             ->view('office.bulk-whatsapp.index', [
-                'office'              => $office,
-                'isWaConfigured'      => $isWaConfigured,
-                'isWaOnline'          => $isWaOnline,
-                'queueStats'          => $queueStats,
-                'maxBatchSize'        => self::MAX_BATCH_SIZE,
-                'fixedCampaignText'   => WhatsAppMessageComposer::FIXED_ZAJEL_CAMPAIGN_DISPLAY,
-                'sampleVariantText'   => $composer->composeFixedCampaignVariant(),
+                'office'            => $office,
+                'isWaConfigured'    => $isWaConfigured,
+                'isWaOnline'        => $isWaOnline,
+                'queueStats'        => $queueStats,
+                'maxBatchSize'      => self::MAX_BATCH_SIZE,
+                'fixedCampaignText' => WhatsAppMessageComposer::FIXED_ZAJEL_CAMPAIGN_DISPLAY,
+                'sampleVariantText' => $composer->composeFixedCampaignVariant(),
             ])
             ->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     }
@@ -105,12 +105,11 @@ class BulkWhatsAppController extends Controller
             ], 422);
         }
 
+        // السماح بالأرقام المتكررة وأحجام الدفعات الكبيرة مع تنقية صيغة الرقم اليمني فقط
         $validPhones = [];
-        $seen = [];
         foreach ($rawPhones as $rawPhone) {
             $normalized = $this->extractYemeniMobile((string) $rawPhone);
-            if ($normalized !== null && ! isset($seen[$normalized])) {
-                $seen[$normalized] = true;
+            if ($normalized !== null) {
                 $validPhones[] = $normalized;
             }
         }
@@ -125,7 +124,7 @@ class BulkWhatsAppController extends Controller
         if (count($validPhones) > self::MAX_BATCH_SIZE) {
             return response()->json([
                 'success' => false,
-                'message' => 'الحد الأقصى للدفعة الواحدة هو ' . self::MAX_BATCH_SIZE . ' رقم لضمان استقرار الإرسال.',
+                'message' => 'الحد الأقصى للدفعة الواحدة هو ' . self::MAX_BATCH_SIZE . ' رقم.',
             ], 422);
         }
 
@@ -162,34 +161,7 @@ class BulkWhatsAppController extends Controller
             }
         }
 
-        // درع الحماية ضد تكرار الإعلان لنفس الرقم: استبعاد أي رقم سبق إرساله أو جدولته خلال آخر 5 أيام
-        $alreadySentOrQueued = BulkWhatsAppMessage::query()
-            ->where('office_id', $office->id)
-            ->whereIn('status', ['pending', 'sent'])
-            ->where('created_at', '>=', now()->subDays(5))
-            ->whereIn('recipient_phone', $validPhones)
-            ->pluck('recipient_phone')
-            ->flip()
-            ->all();
-
-        $phonesToQueue = [];
-        $skippedDuplicates = 0;
-        foreach ($validPhones as $phone) {
-            if (isset($alreadySentOrQueued[$phone])) {
-                $skippedDuplicates++;
-            } else {
-                $phonesToQueue[] = $phone;
-            }
-        }
-
-        if (empty($phonesToQueue)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'جميع الأرقام المختارة سبق إرسال أو جدولة هذه الحملة لها مسبقاً (تم منع التكرار لحماية الرقم من الحظر).',
-            ], 422);
-        }
-
-        $scheduleResult = $scheduler->scheduleCampaignPhones($phonesToQueue, $office);
+        $scheduleResult = $scheduler->scheduleCampaignPhones($validPhones, $office);
         $queuedCount = (int) $scheduleResult['queued_count'];
         $lastAt = $scheduleResult['last_scheduled_at'];
         $estimatedMinutes = $lastAt instanceof Carbon
@@ -198,21 +170,15 @@ class BulkWhatsAppController extends Controller
 
         $stats = $this->buildQueueStats($office, true, true);
 
-        $msg = "تمت جدولة {$queuedCount} رقم بنجاح لإرسال رسالة الحملة بأمان دون حظر!";
-        if ($skippedDuplicates > 0) {
-            $msg .= " (وتم تخطي {$skippedDuplicates} رقم سبق جدولته/إرساله لمنع التكرار).";
-        }
-
         return response()->json([
             'success'            => true,
             'count'              => $queuedCount,
             'queued_count'       => $queuedCount,
-            'skipped_duplicates' => $skippedDuplicates,
             'first_scheduled_at' => $scheduleResult['first_scheduled_at']?->toIso8601String(),
             'last_scheduled_at'  => $lastAt?->toIso8601String(),
             'estimated_minutes'  => $estimatedMinutes,
             'stats'              => $stats,
-            'message'            => $msg,
+            'message'            => "تمت جدولة {$queuedCount} رقم بنجاح لإرسال رسالة الحملة بأمان دون حظر!",
         ]);
     }
 
@@ -231,13 +197,13 @@ class BulkWhatsAppController extends Controller
         $sentCount = (int) BulkWhatsAppMessage::query()
             ->where('office_id', $office->id)
             ->where('status', 'sent')
-            ->where('created_at', '>=', $now->copy()->subDays(5))
+            ->where('created_at', '>=', $now->copy()->subDays(7))
             ->count();
 
         $failedCount = (int) BulkWhatsAppMessage::query()
             ->where('office_id', $office->id)
             ->where('status', 'failed')
-            ->where('created_at', '>=', $now->copy()->subDays(5))
+            ->where('created_at', '>=', $now->copy()->subDays(7))
             ->count();
 
         $remainingMinutes = ($pendingCount > 0 && $lastScheduled && $lastScheduled->greaterThan($now))

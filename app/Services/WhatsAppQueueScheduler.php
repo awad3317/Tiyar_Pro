@@ -32,12 +32,12 @@ class WhatsAppQueueScheduler
     private const BREAK_MIN = 480;
     private const BREAK_MAX = 900;
 
-    // إعدادات أكثر تحفظاً وأماناً للحملات الإعلانية الجماعية لمنع الحظر
-    private const CAMPAIGN_GAP_MIN = 80;
-    private const CAMPAIGN_GAP_MAX = 165;
-    private const CAMPAIGN_BREAK_EVERY = 12;
-    private const CAMPAIGN_BREAK_MIN = 540;
-    private const CAMPAIGN_BREAK_MAX = 960;
+    // إيقاع متوازن وآمن للحملات الجماعية (نحو 5 ساعات لـ 200 رقم: فاصل 55-95 ثانية + استراحة 5-9 دقائق كل 20 رسالة)
+    private const CAMPAIGN_GAP_MIN = 55;
+    private const CAMPAIGN_GAP_MAX = 95;
+    private const CAMPAIGN_BREAK_EVERY = 20;
+    private const CAMPAIGN_BREAK_MIN = 300;
+    private const CAMPAIGN_BREAK_MAX = 540;
 
     public function __construct(protected WhatsAppService $whatsAppService) {}
 

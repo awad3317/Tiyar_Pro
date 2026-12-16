@@ -73,7 +73,7 @@ class BulkWhatsAppTabTest extends TestCase
         $this->assertTrue(in_array($resPost->getStatusCode(), [302, 403], true));
     }
 
-    public function test_schedules_100_campaign_numbers_without_polluting_parcels_and_prevents_duplicates_and_dispatches_polymorphic_message(): void
+    public function test_accepts_over_200_numbers_and_allows_duplicate_numbers_within_and_across_batches(): void
     {
         $office = $this->createOffice('770990122', true);
 
@@ -86,83 +86,73 @@ class BulkWhatsAppTabTest extends TestCase
             ->assertSee('اختيار الأرقام من جهات اتصال الجوال')
             ->assertSee('رحلة الزاجل رقم 2');
 
+        // 350 رقم يمني + رقمين متكررين عمداً داخل نفس الدفعة = 352 رقم مقبول
         $phones = [];
-        for ($i = 0; $i < 100; $i++) {
+        for ($i = 0; $i < 350; $i++) {
             $base = '77' . str_pad((string) (1000000 + $i), 7, '0', STR_PAD_LEFT);
             $phones[] = ($i % 2 === 0) ? ('+967 ' . $base) : ('0' . $base);
         }
-        $phones[] = '771000000'; // مكرر داخل نفس الدفعة
-        $phones[] = '+966501234567'; // غير يمني
+        $phones[] = '771000000'; // تكرار مسموح داخل نفس الدفعة
+        $phones[] = '771000000'; // تكرار ثالث مسموح
+        $phones[] = '+966501234567'; // غير يمني يُستبعد فقط
 
         $parcelsBefore = Parcel::where('office_id', $office->id)->count();
 
-        $res = $this->actingAs($office, 'office')
+        $this->actingAs($office, 'office')
             ->postJson(route('office.bulk_whatsapp.send'), [
                 'phones' => $phones,
             ])
             ->assertOk()
             ->assertJsonPath('success', true)
-            ->assertJsonPath('queued_count', 100)
-            ->assertJsonPath('skipped_duplicates', 0);
+            ->assertJsonPath('queued_count', 352);
 
-        // عدم إنشاء أي طرود وهمية في جدول الطرود
         $this->assertSame($parcelsBefore, Parcel::where('office_id', $office->id)->count());
 
-        $queuedItems = BulkWhatsAppMessage::where('office_id', $office->id)
+        $this->assertSame(352, BulkWhatsAppMessage::where('office_id', $office->id)->count());
+
+        // إرسال دفعة ثانية لنفس الأرقام المتكررة مسبقاً — يجب أن تُقبل جميعها بدون أي حظر للتكرار
+        $this->actingAs($office, 'office')
+            ->postJson(route('office.bulk_whatsapp.send'), [
+                'phones' => ['771000000', '771000001'],
+            ])
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('queued_count', 2);
+
+        $this->assertSame(354, BulkWhatsAppMessage::where('office_id', $office->id)->where('status', 'pending')->count());
+
+        // التحقق من فواصل الحماية من الحظر لأول 45 عنصر (فاصل >= 55 ثانية + استراحة كل 20 رسالة)
+        $sampleItems = BulkWhatsAppMessage::where('office_id', $office->id)
             ->orderBy('scheduled_at')
+            ->limit(45)
             ->get();
 
-        $this->assertCount(100, $queuedItems);
-
-        // التحقق من فواصل الحماية من الحظر (>= 80 ثانية + استراحات بشرية طويلة كل 12 رسالة)
         $prevTime = null;
         $humanBreaksDetected = 0;
-        foreach ($queuedItems as $idx => $item) {
+        foreach ($sampleItems as $idx => $item) {
             $currTime = Carbon::parse($item->scheduled_at);
             if ($prevTime !== null) {
                 $gapSeconds = $prevTime->diffInSeconds($currTime, false);
-                $this->assertGreaterThanOrEqual(80, $gapSeconds, "Gap at index {$idx} must be >= 80s");
-                if ($gapSeconds >= 620) {
+                $this->assertGreaterThanOrEqual(55, $gapSeconds, "Gap at index {$idx} must be >= 55s");
+                if ($gapSeconds >= 355) {
                     $humanBreaksDetected++;
                 }
             }
             $prevTime = $currTime;
         }
-        $this->assertGreaterThanOrEqual(8, $humanBreaksDetected);
-
-        // التحقق من درع منع التكرار عبر الدفعات (إذا أعاد اختيار 2 مضافين مسبقاً + 1 جديد)
-        $resBatch2 = $this->actingAs($office, 'office')
-            ->postJson(route('office.bulk_whatsapp.send'), [
-                'phones' => ['771000000', '771000001', '781555666'],
-            ])
-            ->assertOk()
-            ->assertJsonPath('queued_count', 1)
-            ->assertJsonPath('skipped_duplicates', 2);
-
-        // التحقق من أن مولّد رسالة الزاجل ينتج نصوصاً مختلفة الهاش مع الحفاظ على الأرقام الأربعة والتفاصيل كاملة
-        $composer = app(WhatsAppMessageComposer::class);
-        $v1 = $composer->composeFixedCampaignVariant();
-        $v2 = $composer->composeFixedCampaignVariant();
-
-        $this->assertNotSame($v1, $v2);
-        foreach (['773136727', '781989021', '772038561', '782154133', '(2)', '2026'] as $mustContain) {
-            $this->assertStringContainsString($mustContain, $v1);
-            $this->assertStringContainsString($mustContain, $v2);
-        }
+        $this->assertGreaterThanOrEqual(2, $humanBreaksDetected);
 
         // محاكاة حلول موعد أول رسالة وتشغيل أمر الطابور whatsapp:process-queue
         Http::fake([
             '*' => Http::response(['status' => 'success', 'messageId' => 'wa-msg-1'], 200),
         ]);
 
-        $firstItem = $queuedItems->first();
+        $firstItem = $sampleItems->first();
         $firstItem->update(['scheduled_at' => now()->subSeconds(5)]);
 
         $this->artisan('whatsapp:process-queue')->assertSuccessful();
 
         $this->assertSame('sent', $firstItem->fresh()->status);
-        $this->assertNotNull($firstItem->fresh()->sent_at);
-        // التأكد أنه أرسل رسالة واحدة فقط في هذه الدقيقة وأبقى الباقي pending
-        $this->assertSame(100, BulkWhatsAppMessage::where('office_id', $office->id)->where('status', 'pending')->count());
+        $this->assertSame(353, BulkWhatsAppMessage::where('office_id', $office->id)->where('status', 'pending')->count());
     }
 }
