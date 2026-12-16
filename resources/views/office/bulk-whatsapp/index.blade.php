@@ -27,7 +27,7 @@
                             <span x-text="queueStats.is_wa_online ? 'متصل' : 'غير متصل'"></span>
                         </span>
                     </div>
-                    <p class="text-[11px] text-slate-400 truncate">ابحث بكلمة (مثل: عسل) وحدّد براحتك دون أن ينحذف البحث</p>
+                    <p class="text-[11px] text-slate-400 truncate">حدّد أي عدد من الأرقام من جوالك دفعة واحدة وسيُرسلها السيرفر تلقائياً</p>
                 </div>
             </div>
 
@@ -98,173 +98,40 @@
         </div>
     </template>
 
-    {{-- 3. دفتر أسماء الجوال الذكي داخل الصفحة (بحث ثابت لا ينحذف عند التحديد + تحديد الكل لنتائج البحث!) --}}
+    {{-- 3. الزر الرئيسي السريع: اختيار الأرقام من جهات اتصال الجوال --}}
     <div class="bg-white lg:dark:bg-[#24303F] rounded-2xl border border-slate-200/90 lg:dark:border-slate-700/60 p-4 shadow-xs space-y-3">
 
-        <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
-                <span class="material-symbols-outlined text-lg text-emerald-600 shrink-0">person_search</span>
-                <div class="min-w-0">
-                    <h3 class="text-xs font-extrabold text-slate-800 lg:dark:text-slate-100 truncate">دفتر أسماء الجوال (بحث ثابت بدون حذف)</h3>
-                    <p class="text-[10px] text-slate-400 truncate"
-                       x-text="deviceContacts.length > 0 ? ('محفوظ على جهازك: ' + deviceContacts.length + ' جهة اتصال جاهزة للبحث الفوري') : 'اجلب أسماء الجوال مرة واحدة لتبحث بكلمة (عسل) وتحدد براحتك'"></p>
-                </div>
-            </div>
-
-            {{-- استيراد ملف جهات اتصال .vcf كخيار إضافي لأي جوال --}}
-            <input type="file" x-ref="vcfInput" accept=".vcf,text/vcard,text/x-vcard" class="hidden" @change="importVcfFile($event)">
-        </div>
-
-        {{-- الحالة أ: لم يتم جلب دفتر الأسماء بعد --}}
-        <template x-if="deviceContacts.length === 0">
+        <template x-if="supportsContactPicker">
             <div class="space-y-2.5">
-                <template x-if="supportsContactPicker">
-                    <div class="space-y-2">
-                        <button type="button"
-                                @click="syncAllContactsFromPhone()"
-                                :disabled="isPicking || isSubmitting"
-                                class="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-extrabold text-xs sm:text-sm shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 transition-all disabled:opacity-50">
-                            <span class="material-symbols-outlined text-xl">contacts</span>
-                            <span>اختيار الأرقام من جهات اتصال الجوال</span>
-                        </button>
+                <button type="button"
+                        @click="pickMultipleContacts()"
+                        :disabled="isPicking || isSubmitting"
+                        class="w-full py-3.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-extrabold text-sm shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2.5 transition-all disabled:opacity-50">
+                    <span class="material-symbols-outlined text-xl">contacts</span>
+                    <span x-text="selectedList.length > 0 ? 'إضافة المزيد من جهات اتصال الجوال (+)' : 'اختيار الأرقام من جهات اتصال الجوال'"></span>
+                </button>
 
-                        <div class="rounded-xl bg-amber-50/90 lg:dark:bg-amber-500/10 border border-amber-200 lg:dark:border-amber-500/30 p-2.5 text-[11px] font-bold text-amber-900 lg:dark:text-amber-200 leading-relaxed">
-                            💡 <span class="font-extrabold">نصيحة ذهبية لمنع حذف البحث في أندرويد:</span>
-                            عند فتح شاشة أسماء الجوال، اضغط مربّع <span class="underline font-extrabold">(تحديد الكل ☑️)</span> بأعلى الشاشة مرة واحدة ثم (تم)، وستنتقل كل أسمائك هنا لتكتب مثلاً <span class="font-extrabold">«عسل»</span> وتحدد ما تشاء بدون أن ينمسح البحث نهائياً!
-                        </div>
-                    </div>
-                </template>
-
-                <div class="flex items-center gap-2">
-                    <button type="button"
-                            @click="$refs.vcfInput.click()"
-                            class="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 lg:dark:bg-slate-800 lg:dark:hover:bg-slate-700 text-slate-700 lg:dark:text-slate-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors">
-                        <span class="material-symbols-outlined text-base">upload_file</span>
-                        <span>أو استيراد ملف أسماء الجوال (.vcf)</span>
-                    </button>
-                </div>
+                <label class="flex items-center gap-2 px-1 cursor-pointer select-none">
+                    <input type="checkbox"
+                           x-model="firstPhonePerContactOnly"
+                           class="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500">
+                    <span class="text-[11px] font-bold text-slate-600 lg:dark:text-slate-300">
+                        أخذ الرقم الأول فقط لكل اسم عند وجود أكثر من رقم محفوظ لنفس الاسم
+                    </span>
+                </label>
             </div>
         </template>
 
-        {{-- الحالة ب: دفتر الأسماء محمّل داخل الصفحة -> بحث ثابت لا ينحذف أبداً عند التأشير! --}}
-        <template x-if="deviceContacts.length > 0">
-            <div class="space-y-2.5">
-                {{-- شريط البحث الثابت داخل أسماء الجوال --}}
-                <div class="relative">
-                    <span class="material-symbols-outlined text-lg text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none">search</span>
-                    <input type="text"
-                           x-model="contactSearch"
-                           @input="contactsVisibleLimit = 80"
-                           dir="rtl"
-                           autocomplete="off"
-                           placeholder="اكتب للبحث (مثلاً: عسل) وحدّد براحتك لن ينحذف البحث..."
-                           class="w-full py-2.5 pr-10 pl-9 rounded-xl border-2 border-emerald-500/60 focus:border-emerald-600 bg-emerald-50/20 focus:bg-white lg:dark:bg-[#1A222C] text-xs font-extrabold text-slate-800 lg:dark:text-slate-100 outline-none transition-all">
-
-                    <template x-if="contactSearch.length > 0">
-                        <button type="button"
-                                @click="contactSearch = ''; contactsVisibleLimit = 80"
-                                title="مسح كلمة البحث فقط"
-                                class="w-6 h-6 rounded-full bg-slate-200 hover:bg-slate-300 lg:dark:bg-slate-700 text-slate-700 lg:dark:text-slate-200 flex items-center justify-center text-xs font-bold absolute left-2.5 top-1/2 -translate-y-1/2">
-                            ✕
-                        </button>
-                    </template>
-                </div>
-
-                {{-- أزرار تحديد كل نتائج البحث بضغطة واحدة --}}
-                <div class="flex items-center justify-between gap-1.5 flex-wrap">
-                    <div class="flex items-center gap-1.5 flex-wrap">
-                        <button type="button"
-                                @click="selectAllMatchingContacts()"
-                                :disabled="matchingDeviceContacts.length === 0"
-                                class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-2xs transition active:scale-95 disabled:opacity-40">
-                            <span class="material-symbols-outlined text-[15px]">done_all</span>
-                            <span x-text="contactSearch.trim()
-                                ? ('تحديد كل نتائج «' + contactSearch.trim() + '» (' + matchingDeviceContacts.length + ')')
-                                : ('تحديد الكل (' + matchingDeviceContacts.length + ')')"></span>
-                        </button>
-
-                        <button type="button"
-                                @click="unselectMatchingContacts()"
-                                :disabled="matchingDeviceContacts.length === 0"
-                                class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 lg:dark:bg-slate-800 text-slate-700 lg:dark:text-slate-200 text-[11px] font-bold transition">
-                            إلغاء تحديد النتائج
-                        </button>
-                    </div>
-
-                    <div class="flex items-center gap-1">
-                        <template x-if="supportsContactPicker">
-                            <button type="button"
-                                    @click="syncAllContactsFromPhone()"
-                                    :disabled="isPicking"
-                                    title="تحديث أو إضافة أسماء جديدة من الجوال"
-                                    class="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-extrabold inline-flex items-center gap-1">
-                                <span class="material-symbols-outlined text-[14px]">sync</span>
-                                <span>تحديث من الجوال</span>
-                            </button>
-                        </template>
-                        <button type="button"
-                                @click="$refs.vcfInput.click()"
-                                title="استيراد ملف أسماء .vcf"
-                                class="px-2 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 lg:dark:bg-slate-800 text-slate-600 lg:dark:text-slate-300 text-[10px] font-bold">
-                            .vcf
-                        </button>
-                    </div>
-                </div>
-
-                {{-- قائمة نتائج البحث في الأسماء مع مربعات تأشير لا تمسح البحث أبداً --}}
-                <div class="max-h-72 overflow-y-auto divide-y divide-slate-100 lg:dark:divide-slate-700/60 border border-slate-200/80 lg:dark:border-slate-700 rounded-xl bg-slate-50/40 lg:dark:bg-[#1A222C]">
-                    <template x-if="matchingDeviceContacts.length === 0">
-                        <div class="py-6 text-center text-xs font-bold text-slate-400">
-                            لا توجد أسماء مطابقة لـ «<span x-text="contactSearch"></span>»
-                        </div>
-                    </template>
-
-                    <template x-for="c in visibleDeviceContacts" :key="c.key">
-                        <div @mousedown.prevent
-                             @click="toggleContactSelection(c)"
-                             class="px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer select-none transition-colors"
-                             :class="isPhoneSelected(c.phone)
-                                 ? 'bg-emerald-50/90 hover:bg-emerald-100/70 lg:dark:bg-emerald-500/15'
-                                 : 'bg-white hover:bg-slate-50 lg:dark:bg-[#24303F] lg:dark:hover:bg-slate-800/60'">
-                            <div class="flex items-center gap-2.5 min-w-0">
-                                <span class="w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors"
-                                      :class="isPhoneSelected(c.phone)
-                                          ? 'bg-emerald-600 border-emerald-600 text-white'
-                                          : 'bg-white lg:dark:bg-slate-800 border-slate-300 lg:dark:border-slate-600 text-transparent'">
-                                    <span class="material-symbols-outlined text-[15px]">check</span>
-                                </span>
-                                <div class="min-w-0">
-                                    <p class="text-xs font-extrabold text-slate-800 lg:dark:text-slate-100 truncate" x-text="c.name || 'بدون اسم'"></p>
-                                    <p class="text-[11px] font-mono font-bold text-slate-500 lg:dark:text-slate-400 dir-ltr text-right" x-text="c.phone"></p>
-                                </div>
-                            </div>
-
-                            <button type="button"
-                                    @mousedown.prevent
-                                    @click.stop="addDuplicateContact(c)"
-                                    title="إضافة هذا الرقم مرة إضافية (تكرار)"
-                                    class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-600 hover:text-amber-800 lg:dark:bg-slate-800 lg:dark:text-slate-300 text-[10px] font-extrabold shrink-0">
-                                + تكرار
-                            </button>
-                        </div>
-                    </template>
-
-                    <template x-if="matchingDeviceContacts.length > contactsVisibleLimit">
-                        <div class="p-2.5 text-center bg-white lg:dark:bg-[#24303F]">
-                            <button type="button"
-                                    @click="contactsVisibleLimit += 120"
-                                    class="text-xs font-extrabold text-emerald-700 lg:dark:text-emerald-400 hover:underline">
-                                <span x-text="'عرض المزيد من الأسماء (' + (matchingDeviceContacts.length - contactsVisibleLimit) + ' متبقي)...'"></span>
-                            </button>
-                        </div>
-                    </template>
-                </div>
+        <template x-if="!supportsContactPicker">
+            <div class="rounded-xl bg-amber-50 lg:dark:bg-amber-500/10 border border-amber-200 lg:dark:border-amber-500/30 p-3 text-xs font-bold text-amber-800 lg:dark:text-amber-300 flex items-center gap-2">
+                <span class="material-symbols-outlined text-lg shrink-0">smartphone</span>
+                <span>افتح هذه الصفحة من جوال الأندرويد لاختيار مئات الأسماء بضغطة واحدة من جهات الاتصال، أو الصق الأرقام بالأسفل.</span>
             </div>
         </template>
 
-        {{-- خيارات إضافية: اختيار فردي مباشر أو لصق قائمة أرقام --}}
+        {{-- لصق قائمة أرقام دفعة واحدة --}}
         <div class="pt-2 border-t border-slate-100 lg:dark:border-slate-700/60 space-y-2">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center justify-between">
                 <button type="button"
                         @click="showPasteBox = !showPasteBox"
                         class="text-xs font-extrabold text-slate-600 lg:dark:text-slate-300 hover:text-primary flex items-center gap-1">
@@ -272,32 +139,20 @@
                     <span>لصق قائمة أرقام أو كتابة يدوية</span>
                 </button>
 
-                <div class="flex items-center gap-1.5">
-                    <template x-if="supportsContactPicker && deviceContacts.length > 0">
-                        <button type="button"
-                                @click="pickDirectToSelection()"
-                                :disabled="isPicking || isSubmitting"
-                                class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold inline-flex items-center gap-1">
-                            <span class="material-symbols-outlined text-[14px]">person_add</span>
-                            <span>إضافة سريعة من الجوال</span>
-                        </button>
-                    </template>
-
-                    <button type="button"
-                            @click="pasteAndExtract()"
-                            :disabled="isSubmitting"
-                            class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 lg:dark:bg-slate-800 lg:dark:hover:bg-slate-700 text-slate-700 lg:dark:text-slate-200 text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors">
-                        <span class="material-symbols-outlined text-[14px]">content_paste_go</span>
-                        <span>لصق فوري</span>
-                    </button>
-                </div>
+                <button type="button"
+                        @click="pasteAndExtract()"
+                        :disabled="isSubmitting"
+                        class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 lg:dark:bg-slate-800 lg:dark:hover:bg-slate-700 text-slate-700 lg:dark:text-slate-200 text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors">
+                    <span class="material-symbols-outlined text-[14px]">content_paste_go</span>
+                    <span>لصق فوري من الحافظة</span>
+                </button>
             </div>
 
-            <div x-show="showPasteBox || (!supportsContactPicker && deviceContacts.length === 0)" x-cloak class="space-y-2">
+            <div x-show="showPasteBox || !supportsContactPicker" x-cloak class="space-y-2">
                 <textarea x-model="rawPasteText"
                           rows="3"
                           dir="ltr"
-                          placeholder="الصق هنا أي قائمة أرقام بأي حجم (حتى الآلاف، ويقبل التكرار) مثل:&#10;771234567&#10;+967 781 152 674"
+                          placeholder="الصق هنا أي قائمة أرقام بأي حجم (مئات أو آلاف الأرقام) مثل:&#10;771234567&#10;+967 781 152 674"
                           class="w-full rounded-xl border border-slate-200 lg:dark:border-slate-700 bg-slate-50 focus:bg-white lg:dark:bg-[#1A222C] p-3 text-xs font-mono font-bold text-slate-800 lg:dark:text-slate-100 outline-none focus:border-secondary transition-colors"></textarea>
 
                 <button type="button"
@@ -325,30 +180,27 @@
                         @click="clearAll()"
                         :disabled="isSubmitting"
                         class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 lg:dark:bg-rose-500/15 lg:dark:text-rose-300 text-[11px] font-extrabold transition-colors">
-                    مسح المحدد
+                    مسح الكل
                 </button>
             </template>
         </div>
 
         <template x-if="selectedList.length === 0">
-            <div class="py-6 text-center text-slate-400 space-y-1">
-                <span class="material-symbols-outlined text-4xl text-slate-300 lg:dark:text-slate-600">playlist_add_check</span>
+            <div class="py-7 text-center text-slate-400 space-y-1">
+                <span class="material-symbols-outlined text-4xl text-slate-300 lg:dark:text-slate-600">contact_phone</span>
                 <p class="text-xs font-bold text-slate-500 lg:dark:text-slate-300">لم يتم تحديد أي أرقام بعد</p>
-                <p class="text-[11px]">ابحث وحدد الأسماء من الأعلى أو الصق الأرقام للبدء</p>
+                <p class="text-[11px]">اضغط الزر الأخضر أعلاه لتحديد الأسماء من جوالك دفعة واحدة</p>
             </div>
         </template>
 
         <template x-if="selectedList.length > 0">
             <div class="space-y-2.5">
-                <template x-if="selectedList.length > 10">
-                    <input type="text"
-                           x-model="filterTerm"
-                           @input="visibleLimit = 100"
-                           placeholder="تصفية داخل الأرقام المحددة..."
-                           class="w-full py-1.5 px-3 rounded-xl border border-slate-200 lg:dark:border-slate-700 bg-slate-50 lg:dark:bg-[#1A222C] text-xs font-bold outline-none focus:border-secondary">
-                </template>
+                <div class="rounded-xl bg-slate-50 lg:dark:bg-[#1A222C] border border-slate-200/70 lg:dark:border-slate-700 px-3 py-2 text-[10px] font-bold text-slate-500 lg:dark:text-slate-400 flex items-center gap-1.5">
+                    <span class="material-symbols-outlined text-sm text-emerald-600 shrink-0">shield</span>
+                    <span>أسماء جهات الاتصال تظهر هنا لمراجعتك فقط ولن تُرسل داخل نص الرسالة.</span>
+                </div>
 
-                <div class="max-h-56 overflow-y-auto divide-y divide-slate-100 lg:dark:divide-slate-700/60 border border-slate-100 lg:dark:border-slate-700/60 rounded-xl">
+                <div class="max-h-64 overflow-y-auto divide-y divide-slate-100 lg:dark:divide-slate-700/60 border border-slate-100 lg:dark:border-slate-700/60 rounded-xl">
                     <template x-for="(item, idx) in visibleSelectedList" :key="item.uid">
                         <div class="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50/80 lg:dark:hover:bg-slate-800/40">
                             <div class="flex items-center gap-2 min-w-0">
@@ -368,12 +220,12 @@
                         </div>
                     </template>
 
-                    <template x-if="filteredSelectedList.length > visibleLimit">
+                    <template x-if="selectedList.length > visibleLimit">
                         <div class="p-2 text-center bg-slate-50/80 lg:dark:bg-[#1A222C]">
                             <button type="button"
                                     @click="visibleLimit += 150"
                                     class="text-[11px] font-extrabold text-emerald-700 lg:dark:text-emerald-400 hover:underline">
-                                <span x-text="'عرض المزيد (' + (filteredSelectedList.length - visibleLimit) + ' رقم إضافي)...'"></span>
+                                <span x-text="'عرض المزيد (' + (selectedList.length - visibleLimit) + ' رقم إضافي)...'"></span>
                             </button>
                         </div>
                     </template>
@@ -447,50 +299,6 @@
 @push('scripts')
 <script>
     function bulkWhatsAppPage() {
-        // قاعدة بيانات محلية معزولة على الهاتف لحفظ دفتر أسماء الجوال للبحث الفوري دون حذف البحث
-        const ContactsCacheDB = {
-            dbName: 'MursalBulkContactsCacheDB',
-            storeName: 'contacts',
-            open() {
-                return new Promise((resolve, reject) => {
-                    const req = indexedDB.open(this.dbName, 1);
-                    req.onupgradeneeded = () => {
-                        const db = req.result;
-                        if (!db.objectStoreNames.contains(this.storeName)) {
-                            db.createObjectStore(this.storeName, { keyPath: 'key' });
-                        }
-                    };
-                    req.onsuccess = () => resolve(req.result);
-                    req.onerror = () => reject(req.error);
-                });
-            },
-            async loadAll() {
-                try {
-                    const db = await this.open();
-                    return await new Promise((resolve) => {
-                        const tx = db.transaction(this.storeName, 'readonly');
-                        const req = tx.objectStore(this.storeName).getAll();
-                        req.onsuccess = () => resolve(req.result || []);
-                        req.onerror = () => resolve([]);
-                    });
-                } catch (_) {
-                    return [];
-                }
-            },
-            async saveAll(items) {
-                try {
-                    const db = await this.open();
-                    await new Promise((resolve, reject) => {
-                        const tx = db.transaction(this.storeName, 'readwrite');
-                        const store = tx.objectStore(this.storeName);
-                        items.forEach((item) => store.put(item));
-                        tx.oncomplete = () => resolve();
-                        tx.onerror = () => reject(tx.error);
-                    });
-                } catch (_) {}
-            }
-        };
-
         return {
             ...(typeof officeShell === 'function' ? officeShell() : {}),
 
@@ -505,18 +313,9 @@
             showMessagePreview: false,
             loadingVariant: false,
             rawPasteText: '',
-
-            // دفتر الأسماء المحفوظ محلياً للبحث الثابت الذي لا ينحذف عند التأشير
-            deviceContacts: [], // [{ key, name, searchKey, phone }]
-            contactSearch: '',
-            contactsVisibleLimit: 80,
-
-            // الأرقام المحددة للإرسال
-            filterTerm: '',
             visibleLimit: 100,
             _uidCounter: 0,
             selectedList: [], // [{ uid, phone, label }]
-            selectedPhonesCountMap: {}, // { '771234567': count } للتحقق الفوري O(1)
             lastBatchReport: null,
             _statsInterval: null,
 
@@ -524,17 +323,12 @@
             queueStats: @js($queueStats),
 
             async init() {
+                try { indexedDB?.deleteDatabase?.('MursalBulkContactsCacheDB'); } catch (_) {}
+
                 if (window.MursalDB) {
                     await window.MursalDB.open();
                     this.syncQueue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
                 }
-
-                // استرجاع دفتر الأسماء المحفوظ على الجهاز فوراً (<15ms)
-                const cachedContacts = await ContactsCacheDB.loadAll();
-                if (Array.isArray(cachedContacts) && cachedContacts.length > 0) {
-                    this.deviceContacts = cachedContacts.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'ar'));
-                }
-
                 if (typeof this.watchConnection === 'function') {
                     this.watchConnection(() => this.refreshQueueStats(false));
                 }
@@ -546,130 +340,8 @@
                 }, 20000);
             },
 
-            normalizeArabicSearch(str) {
-                return this.normalizeText(String(str || ''))
-                    .toLowerCase()
-                    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
-                    .replace(/[أإآٱ]/g, 'ا')
-                    .replace(/ة/g, 'ه')
-                    .replace(/ى/g, 'ي')
-                    .replace(/\s+/g, ' ')
-                    .trim();
-            },
-
-            get matchingDeviceContacts() {
-                const q = this.normalizeArabicSearch(this.contactSearch);
-                if (!q) return this.deviceContacts;
-                return this.deviceContacts.filter((c) => c.searchKey.includes(q));
-            },
-
-            get visibleDeviceContacts() {
-                return this.matchingDeviceContacts.slice(0, this.contactsVisibleLimit);
-            },
-
-            get filteredSelectedList() {
-                const q = this.normalizeArabicSearch(this.filterTerm);
-                if (!q) return this.selectedList;
-                return this.selectedList.filter((item) =>
-                    item.phone.includes(q) || this.normalizeArabicSearch(item.label).includes(q)
-                );
-            },
-
             get visibleSelectedList() {
-                return this.filteredSelectedList.slice(0, this.visibleLimit);
-            },
-
-            rebuildSelectedCountMap() {
-                const map = {};
-                for (let i = 0; i < this.selectedList.length; i++) {
-                    const p = this.selectedList[i].phone;
-                    map[p] = (map[p] || 0) + 1;
-                }
-                this.selectedPhonesCountMap = map;
-            },
-
-            isPhoneSelected(phone) {
-                return Boolean(this.selectedPhonesCountMap[phone] > 0);
-            },
-
-            toggleContactSelection(contact) {
-                if (!contact || !contact.phone) return;
-                if (this.isPhoneSelected(contact.phone)) {
-                    // إلغاء تحديد هذا الرقم مع الإبقاء التام على كلمة البحث وموضع التمرير!
-                    this.selectedList = this.selectedList.filter((item) => item.phone !== contact.phone);
-                    this.rebuildSelectedCountMap();
-                } else {
-                    if (this.selectedList.length >= this.maxBatchSize) {
-                        this.showFeedback(`تم الوصول للحد الأقصى للدفعة (${this.maxBatchSize} رقم).`, 'warning');
-                        return;
-                    }
-                    this.selectedList.push({
-                        uid: ++this._uidCounter,
-                        phone: contact.phone,
-                        label: contact.name || '',
-                    });
-                    this.selectedPhonesCountMap = {
-                        ...this.selectedPhonesCountMap,
-                        [contact.phone]: (this.selectedPhonesCountMap[contact.phone] || 0) + 1,
-                    };
-                }
-            },
-
-            addDuplicateContact(contact) {
-                if (!contact || !contact.phone) return;
-                if (this.selectedList.length >= this.maxBatchSize) {
-                    this.showFeedback(`تم الوصول للحد الأقصى للدفعة (${this.maxBatchSize} رقم).`, 'warning');
-                    return;
-                }
-                this.selectedList.push({
-                    uid: ++this._uidCounter,
-                    phone: contact.phone,
-                    label: contact.name || '',
-                });
-                this.selectedPhonesCountMap = {
-                    ...this.selectedPhonesCountMap,
-                    [contact.phone]: (this.selectedPhonesCountMap[contact.phone] || 0) + 1,
-                };
-                this.showFeedback(`تمت إضافة تكرار للرقم ${contact.phone} (الإجمالي: ${this.selectedList.length}).`, 'info');
-            },
-
-            selectAllMatchingContacts() {
-                const matches = this.matchingDeviceContacts;
-                if (!matches.length) return;
-
-                let added = 0;
-                for (const c of matches) {
-                    if (this.selectedList.length >= this.maxBatchSize) break;
-                    if (!this.isPhoneSelected(c.phone)) {
-                        this.selectedList.push({
-                            uid: ++this._uidCounter,
-                            phone: c.phone,
-                            label: c.name || '',
-                        });
-                        this.selectedPhonesCountMap[c.phone] = 1;
-                        added++;
-                    }
-                }
-                this.rebuildSelectedCountMap();
-                this.showFeedback(
-                    added > 0
-                        ? `تم تحديد ${added} اسم بنجاح (إجمالي المحدد: ${this.selectedList.length} رقم)!`
-                        : 'جميع نتائج البحث الحالية محددة بالفعل.',
-                    added > 0 ? 'success' : 'info'
-                );
-            },
-
-            unselectMatchingContacts() {
-                const matches = this.matchingDeviceContacts;
-                if (!matches.length) return;
-                const removeSet = new Set(matches.map((c) => c.phone));
-                const before = this.selectedList.length;
-                this.selectedList = this.selectedList.filter((item) => !removeSet.has(item.phone));
-                this.rebuildSelectedCountMap();
-                const removed = before - this.selectedList.length;
-                if (removed > 0) {
-                    this.showFeedback(`تم إلغاء تحديد ${removed} رقم.`, 'info');
-                }
+                return this.selectedList.slice(0, this.visibleLimit);
             },
 
             extractYemeniPhone(rawTel) {
@@ -692,36 +364,6 @@
                 return /^7[01378]\d{7}$/.test(digits) ? digits : null;
             },
 
-            async mergeIntoDeviceContactsPool(rawEntries) {
-                const poolMap = new Map();
-                for (const existing of this.deviceContacts) {
-                    poolMap.set(existing.key, existing);
-                }
-
-                let newPoolCount = 0;
-                for (const item of rawEntries) {
-                    const phone = item.phone;
-                    const name = String(item.label || '').trim();
-                    if (!phone) continue;
-                    const key = phone; // رقم فريد في دفتر البحث لسهولة التأشير
-                    const record = {
-                        key,
-                        phone,
-                        name: name || poolMap.get(key)?.name || phone,
-                        searchKey: this.normalizeArabicSearch((name || '') + ' ' + phone),
-                    };
-                    if (!poolMap.has(key)) newPoolCount++;
-                    poolMap.set(key, record);
-                }
-
-                const merged = Array.from(poolMap.values()).sort((a, b) =>
-                    String(a.name || '').localeCompare(String(b.name || ''), 'ar')
-                );
-                this.deviceContacts = merged;
-                await ContactsCacheDB.saveAll(merged);
-                return { totalPool: merged.length, newPoolCount };
-            },
-
             addNumbersToSelection(entries) {
                 let addedCount = 0;
                 let capped = false;
@@ -742,171 +384,75 @@
                     addedCount++;
                 }
 
-                this.rebuildSelectedCountMap();
                 return { addedCount, capped };
             },
 
-            async openNativeContactsPicker() {
-                let props = ['name', 'tel'];
-                if (typeof navigator.contacts.getProperties === 'function') {
-                    const supported = await navigator.contacts.getProperties().catch(() => ['name', 'tel']);
-                    if (Array.isArray(supported) && supported.length) {
-                        props = ['name', 'tel'].filter((p) => supported.includes(p));
-                        if (!props.includes('tel')) props = ['tel'];
-                    }
-                }
-
-                const contacts = await navigator.contacts.select(props, { multiple: true });
-                if (!Array.isArray(contacts) || contacts.length === 0) {
-                    return null;
-                }
-
-                const extracted = [];
-                for (const contact of contacts) {
-                    const rawName = Array.isArray(contact?.name) ? (contact.name[0] || '') : (contact?.name || '');
-                    const cleanLabel = String(rawName || '').trim();
-                    const rawTels = Array.isArray(contact?.tel) ? contact.tel : (contact?.tel ? [contact.tel] : []);
-
-                    const contactValidPhones = [];
-                    for (const t of rawTels) {
-                        const valid = this.extractYemeniPhone(t);
-                        if (valid && !contactValidPhones.includes(valid)) {
-                            contactValidPhones.push(valid);
-                            if (this.firstPhonePerContactOnly) break;
-                        }
-                    }
-
-                    for (const p of contactValidPhones) {
-                        extracted.push({ phone: p, label: cleanLabel });
-                    }
-                }
-
-                return { pickedRawCount: contacts.length, extracted };
-            },
-
-            /**
-             * جلب أسماء الجوال لحفظها في دفتر البحث الذكي داخل الصفحة:
-             * - إذا اختار المستخدم عدداً كبيراً (تحديد الكل من الجوال >= 25 اسم) نحفظها في دفتر البحث ليبحث بكلمة "عسل" ويحدد براحته دون تلوّث القائمة بكل أرقام هاتفه!
-             * - وإذا اختار بضعة أسماء فقط (< 25) نحفظها في دفتر البحث ونضيفها أيضاً للمحدد مباشرة.
-             */
-            async syncAllContactsFromPhone() {
+            async pickMultipleContacts() {
                 if (!this.supportsContactPicker || this.isPicking || this.isSubmitting) return;
                 this.isPicking = true;
 
                 try {
-                    const res = await this.openNativeContactsPicker();
-                    if (!res) return;
+                    let props = ['name', 'tel'];
+                    if (typeof navigator.contacts.getProperties === 'function') {
+                        const supported = await navigator.contacts.getProperties().catch(() => ['name', 'tel']);
+                        if (Array.isArray(supported) && supported.length) {
+                            props = ['name', 'tel'].filter((p) => supported.includes(p));
+                            if (!props.includes('tel')) props = ['tel'];
+                        }
+                    }
 
-                    if (res.extracted.length === 0) {
-                        this.showFeedback('الأسماء المختارة لا تحتوي على أرقام جوال يمنية صالحة (7XXXXXXXX).', true);
+                    const contacts = await navigator.contacts.select(props, { multiple: true });
+                    if (!Array.isArray(contacts) || contacts.length === 0) {
                         return;
                     }
 
-                    const { totalPool } = await this.mergeIntoDeviceContactsPool(res.extracted);
-
-                    if (res.extracted.length < 25) {
-                        this.addNumbersToSelection(res.extracted);
-                        this.showFeedback(`تمت إضافة ${res.extracted.length} رقم وحفظها في دفتر البحث السريع!`, false);
-                    } else {
-                        this.showFeedback(`تم جلب وحفظ ${totalPool} اسم في الصفحة! الآن اكتب (عسل) في البحث وحدد براحتك بدون أن ينمسح البحث.`, false);
-                    }
-                } catch (err) {
-                    if (err?.name !== 'AbortError' && err?.name !== 'InvalidStateError') {
-                        console.warn('Contacts sync error:', err);
-                        this.showFeedback('تعذر فتح جهات الاتصال على هذا الجهاز.', true);
-                    }
-                } finally {
-                    this.isPicking = false;
-                }
-            },
-
-            async pickDirectToSelection() {
-                if (!this.supportsContactPicker || this.isPicking || this.isSubmitting) return;
-                this.isPicking = true;
-                try {
-                    const res = await this.openNativeContactsPicker();
-                    if (!res || res.extracted.length === 0) return;
-                    await this.mergeIntoDeviceContactsPool(res.extracted);
-                    const { addedCount } = this.addNumbersToSelection(res.extracted);
-                    this.showFeedback(`تمت إضافة ${addedCount} رقم للقائمة المحددة.`, false);
-                } catch (_) {
-                } finally {
-                    this.isPicking = false;
-                }
-            },
-
-            decodeQuotedPrintableUtf8(input) {
-                const cleaned = String(input || '').replace(/=\r?\n/g, '');
-                const bytes = [];
-                for (let i = 0; i < cleaned.length; i++) {
-                    if (cleaned[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(cleaned.slice(i + 1, i + 3))) {
-                        bytes.push(parseInt(cleaned.slice(i + 1, i + 3), 16));
-                        i += 2;
-                    } else {
-                        const encoded = new TextEncoder().encode(cleaned[i]);
-                        for (const b of encoded) bytes.push(b);
-                    }
-                }
-                try {
-                    return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
-                } catch (_) {
-                    return cleaned;
-                }
-            },
-
-            async importVcfFile(event) {
-                const file = event?.target?.files?.[0];
-                if (!file) return;
-
-                try {
-                    const text = await file.text();
-                    // دمج الأسطر الملتفة في صيغة Quoted-Printable داخل ملفات vCard
-                    const unfolded = text.replace(/=\r?\n/g, '').replace(/\r?\n[ \t]/g, '');
-                    const cards = unfolded.split(/BEGIN:VCARD/i);
                     const extracted = [];
+                    let invalidContacts = 0;
 
-                    for (const card of cards) {
-                        if (!/END:VCARD/i.test(card)) continue;
-                        let name = '';
-                        const lines = card.split(/\r?\n/);
-                        const phones = [];
+                    for (const contact of contacts) {
+                        const rawName = Array.isArray(contact?.name) ? (contact.name[0] || '') : (contact?.name || '');
+                        const cleanLabel = String(rawName || '').trim();
+                        const rawTels = Array.isArray(contact?.tel) ? contact.tel : (contact?.tel ? [contact.tel] : []);
 
-                        for (const line of lines) {
-                            if (/^FN[;:]/i.test(line)) {
-                                const parts = line.split(':');
-                                const meta = parts.shift() || '';
-                                const rawVal = parts.join(':');
-                                name = /QUOTED-PRINTABLE/i.test(meta)
-                                    ? this.decodeQuotedPrintableUtf8(rawVal)
-                                    : rawVal;
-                                name = String(name || '').trim();
-                            } else if (/^TEL[;:]/i.test(line)) {
-                                const rawTel = line.split(':').slice(1).join(':');
-                                const valid = this.extractYemeniPhone(rawTel);
-                                if (valid && !phones.includes(valid)) {
-                                    phones.push(valid);
-                                    if (this.firstPhonePerContactOnly) break;
-                                }
+                        const contactValidPhones = [];
+                        for (const t of rawTels) {
+                            const valid = this.extractYemeniPhone(t);
+                            if (valid && !contactValidPhones.includes(valid)) {
+                                contactValidPhones.push(valid);
+                                if (this.firstPhonePerContactOnly) break;
                             }
                         }
 
-                        for (const p of phones) {
-                            extracted.push({ phone: p, label: name });
+                        if (contactValidPhones.length === 0) {
+                            invalidContacts++;
+                        } else {
+                            for (const p of contactValidPhones) {
+                                extracted.push({ phone: p, label: cleanLabel });
+                            }
                         }
                     }
 
                     if (extracted.length === 0) {
-                        this.showFeedback('لم يتم العثور على أرقام جوال يمنية صالحة داخل الملف.', true);
+                        this.showFeedback('الأسماء المختارة لا تحتوي على أرقام جوال يمنية صالحة (7XXXXXXXX).', true);
                         return;
                     }
 
-                    const { totalPool } = await this.mergeIntoDeviceContactsPool(extracted);
-                    this.showFeedback(`تم استيراد ${totalPool} اسم بنجاح! ابحث الآن بكلمة (عسل) وحدد بضغطة زر.`, false);
+                    const { addedCount, capped } = this.addNumbersToSelection(extracted);
+
+                    if (capped) {
+                        this.showFeedback(`تمت إضافة ${addedCount} رقم والوصول للحد الأقصى للدفعة (${this.maxBatchSize} رقم).`, 'warning');
+                    } else if (addedCount > 0) {
+                        let msg = `تمت إضافة ${addedCount} رقم بنجاح (الإجمالي: ${this.selectedList.length} رقم).`;
+                        if (invalidContacts > 0) msg += ` (${invalidContacts} بدون رقم يمني صالح).`;
+                        this.showFeedback(msg, false);
+                    }
                 } catch (err) {
-                    console.warn('VCF parse error:', err);
-                    this.showFeedback('تعذر قراءة ملف جهات الاتصال (.vcf).', true);
+                    if (err?.name !== 'AbortError' && err?.name !== 'InvalidStateError') {
+                        console.warn('Multi contact picker error:', err);
+                        this.showFeedback('تعذر فتح جهات الاتصال على هذا الجهاز.', true);
+                    }
                 } finally {
-                    event.target.value = '';
+                    this.isPicking = false;
                 }
             },
 
@@ -960,13 +506,10 @@
 
             removeItem(uid) {
                 this.selectedList = this.selectedList.filter((item) => item.uid !== uid);
-                this.rebuildSelectedCountMap();
             },
 
             clearAll() {
                 this.selectedList = [];
-                this.selectedPhonesCountMap = {};
-                this.filterTerm = '';
                 this.visibleLimit = 100;
             },
 
@@ -1110,7 +653,8 @@
                         estimated_minutes: data.estimated_minutes || 1,
                     };
 
-                    this.clearAll();
+                    this.selectedList = [];
+                    this.visibleLimit = 100;
                     this.showFeedback(data.message || 'تمت جدولة الحملة بنجاح!', false);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                 } catch (err) {
