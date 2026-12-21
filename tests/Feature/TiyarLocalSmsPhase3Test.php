@@ -143,7 +143,7 @@ class TiyarLocalSmsPhase3Test extends TestCase
             ->get(route('office.parcels.index'))
             ->assertOk();
 
-        $parcelsLocalRes->assertSee('js/tiyar-local-sms.js?v=4', false)
+        $parcelsLocalRes->assertSee('js/tiyar-local-sms.js?v=5', false)
             ->assertSee('js/mursal-core.js?v=25', false)
             ->assertDontSee('ربط تقارير التسليم (Webhook)');
 
@@ -152,7 +152,7 @@ class TiyarLocalSmsPhase3Test extends TestCase
             ->get(route('office.whatsapp.index'))
             ->assertOk();
 
-        $waCloudRes->assertSee('js/tiyar-local-sms.js?v=4', false)
+        $waCloudRes->assertSee('js/tiyar-local-sms.js?v=5', false)
             ->assertSee('enabled: false', false)
             ->assertSee('style="display: none;"', false);
 
@@ -161,13 +161,13 @@ class TiyarLocalSmsPhase3Test extends TestCase
             ->get(route('office.whatsapp.index'))
             ->assertOk();
 
-        $waLocalRes->assertSee('js/tiyar-local-sms.js?v=4', false)
+        $waLocalRes->assertSee('js/tiyar-local-sms.js?v=5', false)
             ->assertSee('enabled: true', false)
             ->assertSee('simNumber: 2', false)
             ->assertSee('ربط تقارير التسليم (Webhook)');
     }
 
-    public function test_service_worker_and_js_module_contain_v47_and_native_bridge_support(): void
+    public function test_service_worker_and_js_module_contain_v48_and_native_bridge_support(): void
     {
         $swPath = public_path('sw.js');
         $jsPath = public_path('js/tiyar-local-sms.js');
@@ -178,9 +178,9 @@ class TiyarLocalSmsPhase3Test extends TestCase
         $this->assertFileExists($printJsPath);
 
         $swContent = file_get_contents($swPath);
-        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v47';", $swContent);
+        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v48';", $swContent);
         $this->assertStringContainsString("'/js/mursal-core.js?v=25'", $swContent);
-        $this->assertStringContainsString("'/js/tiyar-local-sms.js?v=4'", $swContent);
+        $this->assertStringContainsString("'/js/tiyar-local-sms.js?v=5'", $swContent);
         $this->assertStringContainsString("'/js/shipment-manifest-print.js?v=25'", $swContent);
         $this->assertStringContainsString("url.pathname.startsWith('/office/local-sms')", $swContent);
 
@@ -190,6 +190,7 @@ class TiyarLocalSmsPhase3Test extends TestCase
         $this->assertStringContainsString('/messages?limit=1', $jsContent);
         $this->assertStringContainsString('window.TiyarApp.sendSms', $jsContent);
         $this->assertStringContainsString('window.TiyarApp.getGatewayStatus', $jsContent);
+        $this->assertStringContainsString('window.TiyarApp.registerWebhooks', $jsContent);
 
         $printJsContent = file_get_contents($printJsPath);
         $this->assertStringContainsString('window.TiyarApp.printPage', $printJsContent);

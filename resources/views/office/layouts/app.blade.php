@@ -259,7 +259,7 @@
         }
     </style>
     <script src="{{ asset('js/mursal-core.js') }}?v=25"></script>
-    <script src="{{ asset('js/tiyar-local-sms.js') }}?v=4"></script>
+    <script src="{{ asset('js/tiyar-local-sms.js') }}?v=5"></script>
     <script src="{{ asset('js/shipment-manifest-print.js') }}?v=25"></script>
     <script src="{{ asset('js/receipt-image-share.js') }}?v=27"></script>
     <script src="{{ asset('js/desktop-pwa.js') }}?v=31"></script>

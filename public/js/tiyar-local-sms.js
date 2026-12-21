@@ -63,6 +63,14 @@
         );
     }
 
+    function hasNativeWebhookBridge() {
+        return Boolean(
+            typeof window !== 'undefined' &&
+            window.TiyarApp &&
+            typeof window.TiyarApp.registerWebhooks === 'function'
+        );
+    }
+
     /**
      * استدعاء جسر أندرويد المدمج (window.TiyarApp.sendSms) وإرجاع نتيجة موحّدة.
      */
@@ -420,14 +428,7 @@
      * 2. فحص الاتصال بالخادم المحلي لتطبيق «تيار SMS» على نفس الجوال مع Basic Auth ومسارات بديلة وتشخيص السبب.
      */
     async function checkHealth(timeoutMs = 1500) {
-        const cfg = getConfig();
-        if (!cfg) {
-            _lastHealth = false;
-            _lastHealthReason = '';
-            return false;
-        }
-
-        // داخل تطبيق أندرويد المدمج: قراءة حالة البوابة مباشرة من الجسر الأصلي بدون طلب HTTP محلي
+        // داخل تطبيق أندرويد المدمج: قراءة حالة البوابة مباشرة من الجسر الأصلي بدون طلب HTTP محلي أو اشتراط بيانات دخول
         if (hasNativeGatewayStatusBridge()) {
             try {
                 const rawStatus = window.TiyarApp.getGatewayStatus();
@@ -443,6 +444,13 @@
             } catch (_) {
                 // العودة للفحص عبر HTTP إن تعذر قراءة الحالة من الجسر
             }
+        }
+
+        const cfg = getConfig();
+        if (!cfg) {
+            _lastHealth = false;
+            _lastHealthReason = '';
+            return false;
         }
 
         const baseUrl = normalizeBaseUrl(cfg.url);
@@ -853,12 +861,76 @@
      * 5. تسجيل روابط الـ Webhook الأربعة في تطبيق «تيار SMS» المحلي بدون تكرار،
      * مع محاولة ضبط مفتاح التوقيع webhooks.signing_key تلقائياً عبر PATCH /settings بأمان.
      */
-    async function registerWebhooks() {
+    async function registerWebhooks(overrides = {}) {
         const cfg = ((typeof navigator === 'undefined' || navigator.onLine !== false)
             ? await syncConfig({ force: true })
             : null) || getConfig();
 
-        if (!cfg || !cfg.webhook_url) {
+        const useNativeBridge = hasNativeWebhookBridge();
+        const targetWebhookUrl = String(
+            cfg?.webhook_url || (useNativeBridge ? overrides?.webhook_url : '') || ''
+        ).trim();
+        const secret = String(
+            cfg?.webhook_secret || (useNativeBridge ? overrides?.webhook_secret : '') || ''
+        ).trim();
+
+        // داخل تطبيق أندرويد المدمج: تسجيل الـ Webhooks عبر الجسر الأصلي دون الحاجة لاسم المستخدم أو كلمة المرور
+        if (useNativeBridge) {
+            if (!targetWebhookUrl) {
+                return {
+                    ok: false,
+                    message: 'بوابة تيار SMS المحلية غير مفعّلة لهذا المكتب.',
+                };
+            }
+
+            try {
+                const raw = window.TiyarApp.registerWebhooks(JSON.stringify({
+                    url: targetWebhookUrl,
+                    secret,
+                    events: WEBHOOK_EVENTS,
+                }));
+                const parsed = (typeof raw === 'string') ? JSON.parse(raw) : raw;
+
+                if (parsed && parsed.ok === true) {
+                    const registeredCount = Array.isArray(parsed.registered)
+                        ? parsed.registered.length
+                        : (typeof parsed.registered === 'number' && Number.isFinite(parsed.registered)
+                            ? parsed.registered
+                            : WEBHOOK_EVENTS.length);
+
+                    emitHealthState(true, '', 200);
+                    markWebhooksLinked(targetWebhookUrl);
+
+                    return {
+                        ok: true,
+                        createdCount: registeredCount,
+                        skippedCount: 0,
+                        registered: parsed.registered ?? registeredCount,
+                        signingKeyApplied: true,
+                        manualSecretRequired: false,
+                        webhookSecret: secret,
+                        webhookUrl: targetWebhookUrl,
+                        message: `تم ربط تقارير التسليم (${registeredCount} أحداث) عبر تطبيق تيار SMS بنجاح!`,
+                    };
+                }
+
+                return {
+                    ok: false,
+                    message: (parsed && parsed.error)
+                        ? String(parsed.error)
+                        : 'تعذر ربط تقارير التسليم عبر بوابة تيار SMS المدمجة في التطبيق.',
+                };
+            } catch (err) {
+                return {
+                    ok: false,
+                    message: err?.message
+                        ? String(err.message)
+                        : 'تعذر استدعاء جسر ربط تقارير التسليم داخل التطبيق.',
+                };
+            }
+        }
+
+        if (!cfg || !targetWebhookUrl) {
             return {
                 ok: false,
                 message: 'بوابة تيار SMS المحلية غير مفعّلة لهذا المكتب.',
@@ -867,7 +939,6 @@
 
         const baseUrl = normalizeBaseUrl(cfg.url);
         const authHeader = 'Basic ' + encodeBasicAuth(cfg.username, cfg.password);
-        const targetWebhookUrl = String(cfg.webhook_url).trim();
 
         // أ) جلب الـ Webhooks الحالية لمنع التكرار والتحقق من صحة الاتصال وبيانات الدخول
         let existingList = [];
@@ -969,7 +1040,6 @@
 
         // ج) محاولة ضبط مفتاح التوقيع (webhooks.signing_key) تلقائياً عبر PATCH /settings بأمان تام دون كسر العملية
         let signingKeyApplied = false;
-        const secret = String(cfg.webhook_secret || '').trim();
 
         if (secret !== '') {
             try {

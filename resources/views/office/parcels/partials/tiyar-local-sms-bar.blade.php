@@ -3,11 +3,16 @@
     $initialLocalSmsEnabled = (bool) ($barOffice && method_exists($barOffice, 'usesLocalSms') && $barOffice->usesLocalSms());
     $initialSimNumber = (int) ($barOffice?->local_sms_sim ?: 1);
     $initialHasCloudFallback = ! empty($barOffice?->httpsms_api_key) && ! empty($barOffice?->httpsms_from_phone);
+    $initialWebhookUrl = $initialLocalSmsEnabled ? route('webhooks.tiyar-sms', $barOffice->id) : '';
+    $initialWebhookSecret = $initialLocalSmsEnabled ? (string) ($barOffice->local_sms_webhook_secret ?? '') : '';
 @endphp
 
 <!-- بطاقة حالة وإعدادات تطبيق «تيار SMS» المحلي — تظهر حصرياً لمكاتب tiyar_local داخل إعدادات الواتساب ولا تظهر أبداً لمكاتب httpsms -->
 <div x-data="{
         enabled: {{ $initialLocalSmsEnabled ? 'true' : 'false' }},
+        serverLocalSmsEnabled: {{ $initialLocalSmsEnabled ? 'true' : 'false' }},
+        fallbackWebhookUrl: @js($initialWebhookUrl),
+        fallbackWebhookSecret: @js($initialWebhookSecret),
         checking: {{ $initialLocalSmsEnabled ? 'true' : 'false' }},
         connected: false,
         healthReason: '',
@@ -19,6 +24,7 @@
         webhookSecret: '',
         secretCopied: false,
         hasNativeSmsSettings: Boolean(window.TiyarApp && typeof window.TiyarApp.openSmsSettings === 'function'),
+        hasNativeWebhookBridge: Boolean(window.TiyarApp && typeof window.TiyarApp.registerWebhooks === 'function'),
 
         initBar() {
             const applyCfg = (cfg) => {
@@ -27,6 +33,18 @@
                     this.simNumber = Number(cfg.sim_number || 1);
                     this.hasCloudFallback = Boolean(cfg.has_cloud_fallback);
                     this.webhooksLinked = Boolean(window.TiyarLocalSms?.areWebhooksMarkedLinked?.(cfg.webhook_url));
+                    const lastHealth = window.TiyarLocalSms?.getLastHealth?.();
+                    if (typeof lastHealth === 'boolean') {
+                        this.connected = lastHealth;
+                        this.healthReason = window.TiyarLocalSms?.getLastHealthReason?.() || '';
+                        this.checking = false;
+                    } else {
+                        this.recheckHealth(false);
+                    }
+                } else if (this.hasNativeWebhookBridge && this.serverLocalSmsEnabled && this.fallbackWebhookUrl) {
+                    // داخل التطبيق المدمج: السماح بربط الـ Webhooks حتى لو كانت بيانات HTTP المحلية (username/password) فارغة
+                    this.enabled = true;
+                    this.webhooksLinked = Boolean(window.TiyarLocalSms?.areWebhooksMarkedLinked?.(this.fallbackWebhookUrl));
                     const lastHealth = window.TiyarLocalSms?.getLastHealth?.();
                     if (typeof lastHealth === 'boolean') {
                         this.connected = lastHealth;
@@ -105,7 +123,14 @@
             this.linkingWebhooks = true;
             this.manualSecretBox = false;
             try {
-                const res = await window.TiyarLocalSms.registerWebhooks();
+                const res = await window.TiyarLocalSms.registerWebhooks(
+                    (this.hasNativeWebhookBridge && this.fallbackWebhookUrl)
+                        ? {
+                            webhook_url: this.fallbackWebhookUrl,
+                            webhook_secret: this.fallbackWebhookSecret,
+                        }
+                        : undefined
+                );
                 if (res && res.ok) {
                     this.connected = true;
                     this.healthReason = '';
