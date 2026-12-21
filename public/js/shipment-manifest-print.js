@@ -371,9 +371,175 @@
 </html>`;
     }
 
+    function printViaNativeWebView(html) {
+        const prevRoot = document.getElementById('mursal-native-print-root');
+        if (prevRoot) prevRoot.remove();
+        const prevStyle = document.getElementById('mursal-native-print-style');
+        if (prevStyle) prevStyle.remove();
+
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(html, 'text/html');
+        const sectionEl = doc.body.querySelector('section') || doc.body;
+
+        const styleEl = document.createElement('style');
+        styleEl.id = 'mursal-native-print-style';
+        styleEl.textContent = `
+            #mursal-native-print-root { display: none; }
+            @media print {
+                @page { size: A4 portrait; margin: 10mm; }
+                html, body {
+                    height: auto !important;
+                    min-height: 0 !important;
+                    margin: 0 !important;
+                    padding: 0 !important;
+                    background: #ffffff !important;
+                    color: #0f172a !important;
+                    -webkit-print-color-adjust: exact !important;
+                    print-color-adjust: exact !important;
+                }
+                body > *:not(#mursal-native-print-root) { display: none !important; }
+                #mursal-native-print-root {
+                    display: block !important;
+                    width: 100% !important;
+                    margin: 0 !important;
+                    padding: 0 !important;
+                    background: #ffffff !important;
+                    color: #0f172a !important;
+                    font-family: 'Almarai', 'Segoe UI', Tahoma, sans-serif;
+                    font-size: 11px;
+                    line-height: 1.375;
+                    direction: rtl;
+                }
+                #mursal-native-print-root * { box-sizing: border-box; }
+                #mursal-native-print-root .dir-ltr { direction: ltr; display: inline-block; }
+                #mursal-native-print-root .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+                #mursal-native-print-root .font-bold { font-weight: 700; }
+                #mursal-native-print-root .font-extrabold { font-weight: 800; }
+                #mursal-native-print-root .font-black { font-weight: 900; }
+                #mursal-native-print-root .text-center { text-align: center; }
+                #mursal-native-print-root .text-right { text-align: right; }
+                #mursal-native-print-root .text-left { text-align: left; }
+                #mursal-native-print-root .header-bar {
+                    border-bottom: 2px solid #1e293b;
+                    padding-bottom: 12px;
+                    margin-bottom: 12px;
+                    display: flex;
+                    align-items: flex-start;
+                    justify-content: space-between;
+                    gap: 16px;
+                }
+                #mursal-native-print-root .info-grid {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 8px;
+                    margin-bottom: 12px;
+                    padding: 10px;
+                    border: 1px solid #cbd5e1;
+                    border-radius: 8px;
+                    background: #f8fafc;
+                }
+                #mursal-native-print-root table.print-table {
+                    width: 100%;
+                    border-collapse: collapse;
+                    border: 1px solid #94a3b8;
+                    font-size: 10px;
+                }
+                #mursal-native-print-root table.print-table thead { display: table-header-group; }
+                #mursal-native-print-root table.print-table tfoot { display: table-footer-group; }
+                #mursal-native-print-root table.print-table tr,
+                #mursal-native-print-root .print-avoid-break {
+                    break-inside: avoid;
+                    page-break-inside: avoid;
+                }
+                #mursal-native-print-root table.print-table th {
+                    background: #e2e8f0;
+                    color: #0f172a;
+                    font-weight: 800;
+                    border: 1px solid #94a3b8;
+                    padding: 6px 8px;
+                }
+                #mursal-native-print-root table.print-table td.cell {
+                    border: 1px solid #cbd5e1;
+                    padding: 4px 8px;
+                }
+                #mursal-native-print-root table.print-table tfoot td {
+                    background: #f1f5f9;
+                    color: #0f172a;
+                    font-weight: 900;
+                    border: 1px solid #94a3b8;
+                    padding: 6px 8px;
+                }
+                #mursal-native-print-root .summary-grid {
+                    display: grid;
+                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    gap: 12px;
+                    text-align: center;
+                }
+                #mursal-native-print-root .summary-box {
+                    border: 1px solid #cbd5e1;
+                    border-radius: 8px;
+                    padding: 8px;
+                    background: #f8fafc;
+                }
+                #mursal-native-print-root .summary-box-grand {
+                    border: 2px solid #1e293b;
+                    border-radius: 8px;
+                    padding: 8px;
+                    background: #f1f5f9;
+                }
+                #mursal-native-print-root .signatures-grid {
+                    display: grid;
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 32px;
+                    padding-top: 16px;
+                    text-align: center;
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: #334155;
+                }
+                #mursal-native-print-root .sig-line {
+                    border-top: 1px solid #94a3b8;
+                    width: 176px;
+                    margin: 0 auto;
+                    padding-top: 4px;
+                    font-size: 10px;
+                    color: #64748b;
+                }
+            }
+        `;
+
+        const rootEl = document.createElement('div');
+        rootEl.id = 'mursal-native-print-root';
+        rootEl.innerHTML = sectionEl.outerHTML;
+
+        document.head.appendChild(styleEl);
+        document.body.appendChild(rootEl);
+
+        const cleanup = () => {
+            rootEl.remove();
+            styleEl.remove();
+        };
+        window.addEventListener('afterprint', cleanup, { once: true });
+
+        setTimeout(() => {
+            try {
+                window.TiyarApp.printPage();
+            } catch (err) {
+                cleanup();
+                console.warn('Native WebView manifest print error:', err);
+            }
+        }, 80);
+    }
+
     function print(shipment, officeInfo = {}) {
         if (!shipment) return false;
         const html = buildHtml(shipment, officeInfo);
+
+        // داخل تطبيق أندرويد المدمج (window.TiyarApp): طباعة الكشف مباشرة عبر WebView الرئيسي (أونلاين وأوفلاين)
+        if (window.TiyarApp && typeof window.TiyarApp.printPage === 'function') {
+            printViaNativeWebView(html);
+            return true;
+        }
 
         let iframe = document.getElementById('sent-shipment-offline-print-iframe');
         if (iframe) {

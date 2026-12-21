@@ -18,6 +18,7 @@
         manualSecretBox: false,
         webhookSecret: '',
         secretCopied: false,
+        hasNativeSmsSettings: Boolean(window.TiyarApp && typeof window.TiyarApp.openSmsSettings === 'function'),
 
         initBar() {
             const applyCfg = (cfg) => {
@@ -179,7 +180,7 @@
                        ? 'text-emerald-600 lg:dark:text-emerald-400'
                        : (checking ? 'text-slate-400' : 'text-rose-500 lg:dark:text-rose-400')"
                    x-text="checking
-                       ? 'يتم التحقق من الخادم المحلي (127.0.0.1:8080)...'
+                       ? (hasNativeSmsSettings ? 'يتم التحقق من بوابة SMS المدمجة في التطبيق...' : 'يتم التحقق من الخادم المحلي (127.0.0.1:8080)...')
                        : (connected
                            ? 'الإرسال المباشر عبر شريحة الجوال جاهز ويعمل حتى بدون إنترنت'
                            : (healthReason || 'تأكد من فتح تطبيق تيار SMS وتفعيل الخادم المحلي'))"></p>
@@ -196,8 +197,18 @@
         </button>
     </div>
 
-    <!-- زر ربط تقارير التسليم (Webhook) -->
+    <!-- زر ربط تقارير التسليم (Webhook) + إعدادات بوابة SMS داخل تطبيق أندرويد -->
     <div class="border-t border-slate-100 lg:dark:border-slate-700/60 p-3 flex flex-col gap-2.5">
+        <button type="button"
+                x-show="hasNativeSmsSettings"
+                x-cloak
+                style="display: none;"
+                @click="window.TiyarApp?.openSmsSettings?.()"
+                class="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200/80 lg:dark:bg-sky-500/15 lg:dark:hover:bg-sky-500/25 lg:dark:text-sky-300 lg:dark:border-sky-500/30 text-xs font-extrabold transition-colors">
+            <span class="material-symbols-outlined text-base">settings</span>
+            <span>إعدادات بوابة SMS</span>
+        </button>
+
         <button type="button"
                 @click="linkWebhooks()"
                 :disabled="linkingWebhooks"

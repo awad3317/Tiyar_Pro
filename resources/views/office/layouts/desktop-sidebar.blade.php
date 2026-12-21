@@ -48,6 +48,7 @@
         pendingShipmentsCount: {{ $sbPendingShipmentsCount !== null ? $sbPendingShipmentsCount : 0 }},
         canInstallPwa: false,
         isStandalonePwa: false,
+        hasNativeSmsSettings: Boolean(window.TiyarApp && typeof window.TiyarApp.openSmsSettings === 'function'),
         sidebarCollapsed: document.documentElement.classList.contains('mursal-sidebar-collapsed'),
 
         toggleSidebar() {
@@ -291,6 +292,17 @@
                 <span class="material-symbols-outlined text-xl shrink-0 {{ $sbIsWhatsapp ? 'text-[#F59E0B]' : 'text-emerald-400' }}">chat</span>
                 <span class="sb-expanded-only flex-1 truncate">إعدادات الواتساب</span>
             </a>
+
+            <button type="button"
+                    x-show="hasNativeSmsSettings"
+                    x-cloak
+                    style="display: none;"
+                    @click="window.TiyarApp?.openSmsSettings?.()"
+                    title="إعدادات بوابة SMS"
+                    class="sb-nav-link w-full text-right relative overflow-hidden flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]/80 text-slate-300 hover:bg-white/[0.06] hover:text-white font-bold border border-transparent">
+                <span class="material-symbols-outlined text-xl shrink-0 text-sky-400">sms</span>
+                <span class="sb-expanded-only flex-1 truncate">إعدادات بوابة SMS</span>
+            </button>
         </div>
     </nav>
 

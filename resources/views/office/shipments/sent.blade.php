@@ -1295,6 +1295,10 @@
                     }
 
                     const fallbackUrl = url + (url.includes('?') ? '&' : '?') + 'auto_print=1';
+                    if (window.TiyarApp && typeof window.TiyarApp.printPage === 'function') {
+                        window.location.href = fallbackUrl;
+                        return;
+                    }
                     try {
                         let iframe = document.getElementById('sent-shipment-print-iframe');
                         if (iframe) {

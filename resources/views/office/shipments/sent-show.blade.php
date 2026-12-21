@@ -106,7 +106,7 @@
                 <span>الشحنات المرسلة</span>
             </a>
 
-            <button type="button" onclick="window.print()"
+            <button type="button" onclick="if (window.TiyarApp && typeof window.TiyarApp.printPage === 'function') { window.TiyarApp.printPage(); } else { window.print(); }"
                 class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary lg:dark:bg-amber-500 text-secondary lg:dark:text-slate-950 text-xs font-extrabold hover:bg-slate-800 lg:dark:hover:bg-amber-400 active:scale-95 transition-all">
                 <span class="material-symbols-outlined text-base">print</span>
                 <span>طباعة الكشف</span>
@@ -687,6 +687,10 @@
                     if (!url) return;
                     if (typeof window.requireOnlineAction === 'function' && !window.requireOnlineAction()) return;
                     const fallbackUrl = url + (url.includes('?') ? '&' : '?') + 'auto_print=1';
+                    if (window.TiyarApp && typeof window.TiyarApp.printPage === 'function') {
+                        window.location.href = fallbackUrl;
+                        return;
+                    }
                     try {
                         let iframe = document.getElementById('outgoing-receipt-print-iframe');
                         if (iframe) iframe.remove();

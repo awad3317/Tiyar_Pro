@@ -972,6 +972,25 @@
                 if (!url) return;
                 const fallbackUrl = url + (url.includes('?') ? '&' : '?') + 'auto_print=1';
 
+                // داخل تطبيق أندرويد المدمج: فتح السند مباشرة ليطبع WebView الرئيسي السند الفعلي بدلاً من iframe المخفي
+                if (window.TiyarApp && typeof window.TiyarApp.printPage === 'function') {
+                    if (!navigator.onLine) {
+                        try {
+                            if ('caches' in window) {
+                                const parsed = new URL(url, window.location.origin);
+                                const cachedRes = (await caches.match(parsed.pathname, { ignoreVary: true }))
+                                    || (await caches.match(url, { ignoreVary: true }));
+                                if (!cachedRes) {
+                                    this.notifyToast('سند هذا الطرد غير محفوظ محلياً بعد؛ يرجى الاتصال بالإنترنت لطباعته لأول مرة.', true);
+                                    return;
+                                }
+                            }
+                        } catch (_) {}
+                    }
+                    window.location.href = fallbackUrl;
+                    return;
+                }
+
                 const mountPrintIframe = (configureFrame) => {
                     let iframe = document.getElementById('outgoing-receipt-print-iframe');
                     if (iframe) {

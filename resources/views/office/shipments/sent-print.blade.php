@@ -80,7 +80,7 @@
                 معاينة الطباعة الرسمية (A4)
             </span>
             <button type="button"
-                    onclick="window.print()"
+                    onclick="tiyarPrintPage()"
                     class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary hover:bg-slate-800 text-secondary text-xs font-extrabold shadow-sm transition-colors">
                 <span class="material-symbols-outlined text-base">print</span>
                 <span>طباعة الكشف</span>
@@ -97,10 +97,18 @@
     </div>
 
     <script>
+        function tiyarPrintPage() {
+            if (window.TiyarApp && typeof window.TiyarApp.printPage === 'function') {
+                window.TiyarApp.printPage();
+            } else {
+                window.print();
+            }
+        }
+
         if (new URLSearchParams(window.location.search).get('auto_print') === '1') {
             window.addEventListener('load', function () {
                 setTimeout(function () {
-                    window.print();
+                    tiyarPrintPage();
                 }, 150);
             });
         }

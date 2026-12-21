@@ -621,7 +621,7 @@
 
             <!-- أزرار الإجراءات الرئيسية -->
             <div class="flex items-center gap-2">
-                <button type="button" onclick="window.print()"
+                <button type="button" onclick="tiyarPrintPage()"
                     class="bg-secondary hover:brightness-105 text-primary font-black text-xs sm:text-sm px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-md active:scale-95 transition-all">
                     <span class="material-symbols-outlined text-lg">print</span>
                     <span>طباعة السند</span>
@@ -1177,12 +1177,20 @@
             });
         }
 
+        function tiyarPrintPage() {
+            if (window.TiyarApp && typeof window.TiyarApp.printPage === 'function') {
+                window.TiyarApp.printPage();
+            } else {
+                window.print();
+            }
+        }
+
         // دعم الطباعة التلقائية الفورية عند الفتح بـ ?auto_print=1 (نفس نمط كشف الشحنة المرسلة)
         if (new URLSearchParams(window.location.search).get('auto_print') === '1') {
             window.addEventListener('load', function () {
                 const triggerPrint = function () {
                     setTimeout(function () {
-                        window.print();
+                        tiyarPrintPage();
                     }, 180);
                 };
                 if (document.fonts && document.fonts.ready) {

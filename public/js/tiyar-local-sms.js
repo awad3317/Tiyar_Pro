@@ -47,6 +47,143 @@
         }
     }
 
+    function hasNativeSmsBridge() {
+        return Boolean(
+            typeof window !== 'undefined' &&
+            window.TiyarApp &&
+            typeof window.TiyarApp.sendSms === 'function'
+        );
+    }
+
+    function hasNativeGatewayStatusBridge() {
+        return Boolean(
+            typeof window !== 'undefined' &&
+            window.TiyarApp &&
+            typeof window.TiyarApp.getGatewayStatus === 'function'
+        );
+    }
+
+    /**
+     * استدعاء جسر أندرويد المدمج (window.TiyarApp.sendSms) وإرجاع نتيجة موحّدة.
+     */
+    function callNativeSendSms({ id = null, phone, message, simNumber = null, withDeliveryReport = true }) {
+        try {
+            const payload = {
+                id: id ? String(id) : null,
+                phone: String(phone || '').trim(),
+                message: String(message || ''),
+                simNumber: (simNumber !== null && simNumber !== undefined && Number(simNumber) > 0)
+                    ? Number(simNumber)
+                    : null,
+                withDeliveryReport: Boolean(withDeliveryReport),
+            };
+            const rawResult = window.TiyarApp.sendSms(JSON.stringify(payload));
+            const parsed = (typeof rawResult === 'string') ? JSON.parse(rawResult) : rawResult;
+
+            if (parsed && parsed.ok === true) {
+                return {
+                    ok: true,
+                    id: parsed.id ? String(parsed.id).trim() : '',
+                };
+            }
+
+            return {
+                ok: false,
+                error: (parsed && parsed.error)
+                    ? String(parsed.error)
+                    : 'تعذر الإرسال عبر بوابة تيار SMS المدمجة في التطبيق.',
+            };
+        } catch (err) {
+            return {
+                ok: false,
+                error: err?.message ? String(err.message) : 'خطأ في جسر الإرسال المدمج بالتطبيق.',
+            };
+        }
+    }
+
+    async function finalizeLocalSendSuccess(parcelId, providerMessageId) {
+        let srvData = null;
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            srvData = await reportResultToServer(parcelId, {
+                status: 'sent',
+                provider_message_id: providerMessageId || null,
+            });
+        }
+
+        // إذا انقطع الإنترنت لحظة تأكيد النتيجة، نضعها في طابور MursalSync ليتم إبلاغ Laravel تلقائياً عند عودة الشبكة
+        if (!srvData) {
+            await enqueueDeferredLocalResult(parcelId, providerMessageId || null);
+        }
+
+        const finalStatus = srvData?.sms_status || 'sent';
+        const finalMsg = srvData?.message || 'تم إرسال الرسالة محلياً عبر تطبيق تيار SMS.';
+
+        await updateParcelInMursalDb(parcelId, {
+            sms_status: finalStatus,
+            sms_failure_reason: null,
+            sms_provider_message_id: providerMessageId || null,
+        });
+
+        window.dispatchEvent(new CustomEvent('tiyar-local-sms:parcel-updated', {
+            detail: {
+                parcel_id: parcelId,
+                sms_status: finalStatus,
+                sms_failure_reason: null,
+                provider_message_id: providerMessageId || null,
+                fallback_used: false,
+            },
+        }));
+
+        return {
+            ok: true,
+            sms_status: finalStatus,
+            fallback_used: false,
+            provider_message_id: providerMessageId || null,
+            message: finalMsg,
+        };
+    }
+
+    async function finalizeLocalSendFailure(parcelId, rawError, fallbackToCloud) {
+        const srvData = await reportResultToServer(parcelId, {
+            status: 'local_failed',
+            fallback_to_cloud: Boolean(fallbackToCloud),
+            error: String(rawError || 'Local server unreachable').slice(0, 480),
+        });
+
+        const fallbackUsed = Boolean(srvData?.fallback_used);
+        const smsStatus = srvData?.sms_status || 'failed';
+        const ok = Boolean(srvData?.success && fallbackUsed && smsStatus !== 'failed' && smsStatus !== 'failed_balance');
+        const msg = srvData?.message || (
+            String(rawError || '').includes('401')
+                ? 'رفض تطبيق تيار SMS الاتصال (401): تأكد من تطابق اسم المستخدم وكلمة المرور.'
+                : 'تطبيق تيار SMS غير مشغّل على هذا الجوال. يرجى فتح التطبيق وتفعيل الخادم المحلي ثم إعادة الإرسال.'
+        );
+        const failureReason = ok ? null : msg;
+
+        await updateParcelInMursalDb(parcelId, {
+            sms_status: smsStatus,
+            sms_failure_reason: failureReason,
+        });
+
+        window.dispatchEvent(new CustomEvent('tiyar-local-sms:parcel-updated', {
+            detail: {
+                parcel_id: parcelId,
+                sms_status: smsStatus,
+                sms_failure_reason: failureReason,
+                provider_message_id: null,
+                fallback_used: fallbackUsed,
+            },
+        }));
+
+        return {
+            ok,
+            sms_status: smsStatus,
+            fallback_used: fallbackUsed,
+            provider_message_id: null,
+            message: msg,
+        };
+    }
+
     function normalizeDigits(str) {
         const ar = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
         const fa = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
@@ -290,6 +427,24 @@
             return false;
         }
 
+        // داخل تطبيق أندرويد المدمج: قراءة حالة البوابة مباشرة من الجسر الأصلي بدون طلب HTTP محلي
+        if (hasNativeGatewayStatusBridge()) {
+            try {
+                const rawStatus = window.TiyarApp.getGatewayStatus();
+                const parsed = (typeof rawStatus === 'string') ? JSON.parse(rawStatus) : rawStatus;
+                if (parsed && typeof parsed.running === 'boolean') {
+                    if (parsed.running) {
+                        emitHealthState(true, '', 200);
+                        return true;
+                    }
+                    emitHealthState(false, 'بوابة تيار SMS متوقفة — افتح «إعدادات بوابة SMS» لتشغيلها', null);
+                    return false;
+                }
+            } catch (_) {
+                // العودة للفحص عبر HTTP إن تعذر قراءة الحالة من الجسر
+            }
+        }
+
         const baseUrl = normalizeBaseUrl(cfg.url);
         const authHeader = 'Basic ' + encodeBasicAuth(cfg.username, cfg.password);
         const headers = {
@@ -443,6 +598,38 @@
         const to = formatYemeniPhone(rawPhone);
         const smsBody = composeLocalSmsBody(parcel, cfg);
         const simNumber = Number(parcel.sim_number || cfg.sim_number || 1);
+
+        // داخل تطبيق أندرويد المدمج: الإرسال المباشر عبر window.TiyarApp.sendSms دون طلب HTTP محلي
+        if (hasNativeSmsBridge()) {
+            const nativeRes = callNativeSendSms({
+                id: null,
+                phone: to,
+                message: smsBody,
+                simNumber,
+                withDeliveryReport: true,
+            });
+
+            if (nativeRes.ok) {
+                emitHealthState(true, '', 200);
+                return {
+                    ok: true,
+                    provider_message_id: nativeRes.id || null,
+                    to,
+                    sms_body: smsBody,
+                    message: 'تم إرسال رسالة الـ SMS محلياً من شريحة الجوال بنجاح!',
+                };
+            }
+
+            emitHealthState(false, nativeRes.error, null);
+            return {
+                ok: false,
+                provider_message_id: null,
+                to,
+                sms_body: smsBody,
+                message: nativeRes.error || 'تعذر الإرسال عبر بوابة تيار SMS المدمجة في التطبيق.',
+            };
+        }
+
         const baseUrl = normalizeBaseUrl(cfg.url);
 
         try {
@@ -538,42 +725,37 @@
             cfg = await syncConfig({ force: true });
         }
 
+        // داخل تطبيق أندرويد المدمج: الإرسال المباشر عبر window.TiyarApp.sendSms مع نفس عقد التأكيد والبديل السحابي
+        if (hasNativeSmsBridge()) {
+            const nativeSim = Number(item.sim_number || cfg?.sim_number || 1) || null;
+            const nativeRes = callNativeSendSms({
+                id: null,
+                phone: String(item.to || '').trim(),
+                message: String(item.message || ''),
+                simNumber: nativeSim,
+                withDeliveryReport: true,
+            });
+
+            if (nativeRes.ok) {
+                emitHealthState(true, '', 200);
+                return finalizeLocalSendSuccess(parcelId, nativeRes.id || null);
+            }
+
+            emitHealthState(false, nativeRes.error, null);
+            return finalizeLocalSendFailure(
+                parcelId,
+                nativeRes.error,
+                cfg ? Boolean(cfg.has_cloud_fallback) : true
+            );
+        }
+
         // إذا لم تتوفر إعدادات محلية صالحة على المتصفح، نبلغ Laravel لتشغيل الخطة الاحتياطية إن وُجدت
         if (!cfg) {
-            const srvFallback = await reportResultToServer(parcelId, {
-                status: 'local_failed',
-                fallback_to_cloud: true,
-                error: 'إعدادات تطبيق تيار SMS المحلي غير متوفرة على هذا المتصفح.',
-            });
-
-            const fbUsed = Boolean(srvFallback?.fallback_used);
-            const fbStatus = srvFallback?.sms_status || 'failed';
-            const fbOk = Boolean(srvFallback?.success && fbUsed && fbStatus !== 'failed' && fbStatus !== 'failed_balance');
-            const fbMsg = srvFallback?.message || 'تطبيق تيار SMS غير مشغّل على هذا الجوال. يرجى فتح التطبيق وتفعيل الخادم المحلي ثم إعادة الإرسال.';
-            const fbFailureReason = fbOk ? null : fbMsg;
-
-            await updateParcelInMursalDb(parcelId, {
-                sms_status: fbStatus,
-                sms_failure_reason: fbFailureReason,
-            });
-
-            window.dispatchEvent(new CustomEvent('tiyar-local-sms:parcel-updated', {
-                detail: {
-                    parcel_id: parcelId,
-                    sms_status: fbStatus,
-                    sms_failure_reason: fbFailureReason,
-                    provider_message_id: null,
-                    fallback_used: fbUsed,
-                },
-            }));
-
-            return {
-                ok: fbOk,
-                sms_status: fbStatus,
-                fallback_used: fbUsed,
-                provider_message_id: null,
-                message: fbMsg,
-            };
+            return finalizeLocalSendFailure(
+                parcelId,
+                'إعدادات تطبيق تيار SMS المحلي غير متوفرة على هذا المتصفح.',
+                true
+            );
         }
 
         const baseUrl = normalizeBaseUrl(cfg.url);
@@ -608,46 +790,7 @@
 
             if ((localRes.status === 200 || localRes.status === 202) && providerMessageId !== '') {
                 emitHealthState(true, '', localRes.status);
-
-                let srvData = null;
-                if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-                    srvData = await reportResultToServer(parcelId, {
-                        status: 'sent',
-                        provider_message_id: providerMessageId,
-                    });
-                }
-
-                // إذا انقطع الإنترنت لحظة تأكيد النتيجة، نضعها في طابور MursalSync ليتم إبلاغ Laravel تلقائياً عند عودة الشبكة
-                if (!srvData) {
-                    await enqueueDeferredLocalResult(parcelId, providerMessageId);
-                }
-
-                const finalStatus = srvData?.sms_status || 'sent';
-                const finalMsg = srvData?.message || 'تم إرسال الرسالة محلياً عبر تطبيق تيار SMS.';
-
-                await updateParcelInMursalDb(parcelId, {
-                    sms_status: finalStatus,
-                    sms_failure_reason: null,
-                    sms_provider_message_id: providerMessageId,
-                });
-
-                window.dispatchEvent(new CustomEvent('tiyar-local-sms:parcel-updated', {
-                    detail: {
-                        parcel_id: parcelId,
-                        sms_status: finalStatus,
-                        sms_failure_reason: null,
-                        provider_message_id: providerMessageId,
-                        fallback_used: false,
-                    },
-                }));
-
-                return {
-                    ok: true,
-                    sms_status: finalStatus,
-                    fallback_used: false,
-                    provider_message_id: providerMessageId,
-                    message: finalMsg,
-                };
+                return finalizeLocalSendSuccess(parcelId, providerMessageId);
             }
 
             const httpErrText = localData?.message || localData?.error || `HTTP ${localRes.status}`;
@@ -664,44 +807,7 @@
             }
 
             const rawError = err?.message || String(err || 'Local server unreachable');
-            const srvData = await reportResultToServer(parcelId, {
-                status: 'local_failed',
-                fallback_to_cloud: Boolean(cfg.has_cloud_fallback),
-                error: String(rawError).slice(0, 480),
-            });
-
-            const fallbackUsed = Boolean(srvData?.fallback_used);
-            const smsStatus = srvData?.sms_status || 'failed';
-            const ok = Boolean(srvData?.success && fallbackUsed && smsStatus !== 'failed' && smsStatus !== 'failed_balance');
-            const msg = srvData?.message || (
-                String(rawError).includes('401')
-                    ? 'رفض تطبيق تيار SMS الاتصال (401): تأكد من تطابق اسم المستخدم وكلمة المرور.'
-                    : 'تطبيق تيار SMS غير مشغّل على هذا الجوال. يرجى فتح التطبيق وتفعيل الخادم المحلي ثم إعادة الإرسال.'
-            );
-            const failureReason = ok ? null : msg;
-
-            await updateParcelInMursalDb(parcelId, {
-                sms_status: smsStatus,
-                sms_failure_reason: failureReason,
-            });
-
-            window.dispatchEvent(new CustomEvent('tiyar-local-sms:parcel-updated', {
-                detail: {
-                    parcel_id: parcelId,
-                    sms_status: smsStatus,
-                    sms_failure_reason: failureReason,
-                    provider_message_id: null,
-                    fallback_used: fallbackUsed,
-                },
-            }));
-
-            return {
-                ok,
-                sms_status: smsStatus,
-                fallback_used: fallbackUsed,
-                provider_message_id: null,
-                message: msg,
-            };
+            return finalizeLocalSendFailure(parcelId, rawError, Boolean(cfg.has_cloud_fallback));
         }
     }
 

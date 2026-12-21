@@ -64,7 +64,8 @@
         <div class="min-w-0 flex-1 relative"
              x-data="{
                  menuOpen: false,
-                 canInstallPwa: window.MursalDesktopPWA ? window.MursalDesktopPWA.canInstall() : false
+                 canInstallPwa: window.MursalDesktopPWA ? window.MursalDesktopPWA.canInstall() : false,
+                 hasNativeSmsSettings: Boolean(window.TiyarApp && typeof window.TiyarApp.openSmsSettings === 'function')
              }"
              @mursal-pwa-state.window="canInstallPwa = Boolean($event.detail?.canInstall)">
             <button type="button" @click="menuOpen = !menuOpen"
@@ -110,6 +111,21 @@
                         <p class="text-xs font-extrabold text-slate-700">إعدادات الواتساب</p>
                     </div>
                 </a>
+
+                <!-- زر إعدادات بوابة SMS (يظهر فقط داخل تطبيق أندرويد المدمج window.TiyarApp) -->
+                <button type="button"
+                        x-show="hasNativeSmsSettings"
+                        x-cloak
+                        style="display: none;"
+                        @click="menuOpen = false; window.TiyarApp?.openSmsSettings?.()"
+                        class="w-full text-right flex items-center gap-3 px-4 py-3 hover:bg-sky-50/70 border-t border-slate-100 transition-colors group/item">
+                    <div class="w-8 h-8 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center group-hover/item:bg-sky-100 transition-colors">
+                        <span class="material-symbols-outlined text-base">sms</span>
+                    </div>
+                    <div>
+                        <p class="text-xs font-extrabold text-slate-700">إعدادات بوابة SMS</p>
+                    </div>
+                </button>
 
                 <!-- زر تثبيت البرنامج على الجهاز -->
                 <button type="button"
