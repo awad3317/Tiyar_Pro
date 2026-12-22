@@ -279,7 +279,7 @@ class OutgoingParcelOfflineSyncTest extends TestCase
             ->assertOk();
 
         $page->assertSee('data-offline-capable="true"', false)
-            ->assertSee('js/outgoing-receipt-print.js?v=2', false)
+            ->assertSee('js/outgoing-receipt-print.js?v=3', false)
             ->assertSee('js/mursal-core.js?v=26', false)
             ->assertSee('MursalOutgoingReceiptPrint', false)
             ->assertDontSee('سند هذا الطرد غير محفوظ محلياً بعد');
@@ -291,7 +291,7 @@ class OutgoingParcelOfflineSyncTest extends TestCase
         $this->assertStringContainsString('mursal-native-print-root', $printJs);
 
         $sw = file_get_contents(public_path('sw.js'));
-        $this->assertStringContainsString("'/js/outgoing-receipt-print.js?v=2'", $sw);
+        $this->assertStringContainsString("'/js/outgoing-receipt-print.js?v=3'", $sw);
         $this->assertStringContainsString("'/office/outgoing-parcels'", $sw);
     }
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mursal-pwa-v51';
+const CACHE_NAME = 'mursal-pwa-v52';
 
 const GOOGLE_FONTS_CSS = 'https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&display=swap';
 
@@ -14,7 +14,7 @@ const ASSETS_TO_CACHE = [
     '/icons/icon-512.png',
     '/js/tailwind.js',
     '/js/mursal-core.js?v=26',
-    '/js/outgoing-receipt-print.js?v=2',
+    '/js/outgoing-receipt-print.js?v=3',
     '/js/tiyar-local-sms.js?v=5',
     '/js/shipment-manifest-print.js?v=25',
     '/js/html-to-image.min.js?v=27',

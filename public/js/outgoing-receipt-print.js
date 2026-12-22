@@ -68,7 +68,7 @@
     /**
      * مولد باركود خطي Code 128B كمتجه SVG نقي 100% أوفلاين (بدون أي مكتبات خارجية).
      */
-    function renderCode128Svg(rawCode, height = 30, scale = 1.25) {
+    function renderCode128Svg(rawCode, height = 34) {
         const text = String(rawCode || '0000').trim() || '0000';
         const startB = 104;
         const stop = 106;
@@ -96,17 +96,16 @@
             }
         }
 
-        const totalWidth = Number((modules.length * scale).toFixed(1));
+        const totalUnits = modules.length;
+        const barHeight = Math.max(10, Number(height) || 34);
         let rects = '';
-        let x = 0;
-        for (let m = 0; m < modules.length; m++) {
+        for (let m = 0; m < totalUnits; m++) {
             if (modules[m] === '1') {
-                rects += `<rect x="${x.toFixed(2)}" y="0" width="${scale}" height="${height}" fill="#000000" />`;
+                rects += `<rect x="${m}" y="0" width="1" height="${barHeight}" fill="#000000" />`;
             }
-            x += scale;
         }
 
-        return `<svg xmlns="http://www.w3.org/2000/svg" class="barcode-svg" width="${totalWidth}" height="${height}" viewBox="0 0 ${totalWidth} ${height}" preserveAspectRatio="xMidYMid meet">${rects}</svg>`;
+        return `<svg xmlns="http://www.w3.org/2000/svg" class="barcode-svg" viewBox="0 0 ${totalUnits} ${barHeight}" preserveAspectRatio="none">${rects}</svg>`;
     }
 
     function buildThermalCss(primaryHex, secondaryHex, options = {}) {
@@ -141,22 +140,22 @@
                 color: #000000 !important;
                 color-scheme: light !important;
                 font-family: 'Almarai', 'Segoe UI', Tahoma, Arial, sans-serif;
-                direction: rtl;
+                direction: ltr !important;
                 line-height: 1.35;
             }
             ${scope('.dir-ltr')} { direction: ltr !important; unicode-bidi: isolate; }
             ${scope('.font-mono')} { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-            ${scope('.receipt-sheet')} {
-                width: 100%;
-                max-width: 72mm;
-                margin: 0 auto;
-                padding: 3mm;
-                border: 1.5px solid #000000;
-                border-radius: 5px;
+            ${scope('.receipt')} {
+                direction: rtl;
+                text-align: right;
+                width: 72mm;
+                max-width: 100%;
+                margin: 0 !important;
+                padding: 2.5mm;
+                border: 1px solid #000000;
                 background: #ffffff;
                 color: #000000;
                 overflow: hidden;
-                direction: rtl;
             }
             ${scope('.rc-center')} { text-align: center; }
             ${scope('.rc-right')} { text-align: right; }
@@ -300,8 +299,8 @@
             }
             ${scope('.rc-barcode-wrap svg.barcode-svg')} {
                 width: 100%;
-                max-width: 66mm;
-                height: auto;
+                max-width: 64mm;
+                height: 34px;
                 display: block;
                 margin: 0 auto;
             }
@@ -525,7 +524,7 @@
         const packageType = String(parcel?.package_type || 'طرد').trim() || 'طرد';
         const parcelNotes = String(parcel?.notes || '').trim();
 
-        const barcodeSvg = renderCode128Svg(globalReceiptCode, 30, 1.25);
+        const barcodeSvg = renderCode128Svg(globalReceiptCode, 34);
 
         const phonesHtml = [];
         if (managerPhone) {
@@ -554,7 +553,7 @@
             receiptNumber,
             globalReceiptCode,
             officeName,
-            sectionHtml: `<section class="receipt-sheet">
+            sectionHtml: `<section class="receipt" dir="rtl">
                 <div class="rc-center">
                     ${logoHtml}
                     <h1 class="rc-office-name">${esc(officeName)}</h1>
@@ -652,7 +651,7 @@
         });
 
         return `<!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="ltr">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -689,6 +688,7 @@
                     min-height: 0 !important;
                     margin: 0 !important;
                     padding: 0 !important;
+                    direction: ltr !important;
                     overflow-x: hidden !important;
                     background: #ffffff !important;
                     color: #000000 !important;
@@ -747,7 +747,7 @@
         iframe = document.createElement('iframe');
         iframe.id = 'outgoing-receipt-offline-print-iframe';
         iframe.setAttribute('aria-hidden', 'true');
-        iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+        iframe.style.cssText = 'position:fixed; top:0; left:0; width:800px; height:1000px; border:0; opacity:0; pointer-events:none; z-index:-1;';
 
         let printed = false;
         iframe.onload = () => {
