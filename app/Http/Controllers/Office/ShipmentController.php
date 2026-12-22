@@ -1048,9 +1048,11 @@ class ShipmentController extends Controller
         $destinationLabel = $p->destinationLabel();
 
         return [
-            'id'                => (string) $p->id,
-            'office_id'         => $p->office_id !== null ? (int) $p->office_id : null,
-            'receipt_number'    => (string) ($p->receipt_number ?? ''),
+            'id'                     => (string) $p->id,
+            'office_id'              => $p->office_id !== null ? (int) $p->office_id : null,
+            'receipt_number'         => (string) ($p->receipt_number ?? ''),
+            'global_receipt_code'    => (string) ($p->global_receipt_code ?? ''),
+            'offline_printed_number' => $p->offline_printed_number !== null ? (int) $p->offline_printed_number : null,
             'package_type'      => (string) ($p->package_type ?: 'طرد'),
             'destination'       => $destinationLabel,
             'destination_label' => $destinationLabel,

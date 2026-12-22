@@ -7,7 +7,9 @@
     {{-- طباعة السند داخل القائمة للجوال فقط (على الكمبيوتر يظهر زر مباشر بضغطة واحدة) --}}
     <button type="button"
             data-card-action="print-receipt"
+            data-parcel-id="{{ $parcel->id }}"
             data-receipt-url="{{ route('office.outgoing-parcels.receipt', $parcel) }}"
+            data-receipt-json="{{ $receiptPayloadJson ?? '' }}"
             @click="menuOpen = false"
             class="lg:hidden w-full px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2 transition-colors">
         <span class="material-symbols-outlined text-base text-primary">print</span>

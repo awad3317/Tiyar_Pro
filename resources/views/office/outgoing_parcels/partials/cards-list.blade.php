@@ -52,6 +52,40 @@
                             $shipment = $parcel->shipment;
                             $isAttachedToShipment = $parcel->shipment_id !== null;
                             $receiptUrl = route('office.outgoing-parcels.receipt', $parcel);
+                            $destOfficeObj = $parcel->destinationOffice;
+                            $destLabelStr = $parcel->destinationLabel();
+                            $deliveryLocStr = $destLabelStr ?: '—';
+                            $deliveryPhoneStr = '';
+                            if ($destOfficeObj) {
+                                $destProfileArr = $destOfficeObj->getResolvedProfile();
+                                $destAddrStr = trim((string) ($destProfileArr['branch_address'] ?? ''));
+                                if ($destAddrStr !== '') {
+                                    $deliveryLocStr = str_contains($destAddrStr, (string) $destOfficeObj->name)
+                                        ? $destAddrStr
+                                        : ($destOfficeObj->name . ' - ' . $destAddrStr);
+                                }
+                                $deliveryPhoneStr = (string) ($destProfileArr['delivery_phone'] ?? '');
+                            }
+                            $receiptGlobalCode = (string) ($parcel->global_receipt_code ?: ($parcel->office_id ? "O{$parcel->office_id}-{$parcel->receipt_number}" : $parcel->receipt_number));
+                            $receiptPayloadJson = json_encode([
+                                'id'                     => (string) $parcel->id,
+                                'office_id'              => $parcel->office_id !== null ? (int) $parcel->office_id : null,
+                                'receipt_number'         => (string) ($parcel->receipt_number ?? ''),
+                                'global_receipt_code'    => $receiptGlobalCode,
+                                'offline_printed_number' => $parcel->offline_printed_number !== null ? (int) $parcel->offline_printed_number : null,
+                                'destination_label'      => $destLabelStr,
+                                'delivery_location'      => $deliveryLocStr,
+                                'delivery_phone'         => $deliveryPhoneStr,
+                                'sender_name'            => (string) ($parcel->sender_name ?? ''),
+                                'sender_phone'           => (string) ($parcel->sender_phone ?? ''),
+                                'recipient_name'         => (string) ($parcel->recipient_name ?? ''),
+                                'recipient_phone'        => (string) ($parcel->recipient_phone ?? ''),
+                                'package_type'           => (string) ($parcel->package_type ?? 'طرد'),
+                                'cod_amount'             => (float) ($parcel->cod_amount ?? 0),
+                                'payment_type'           => $paymentEnum->value,
+                                'notes'                  => (string) ($parcel->notes ?? ''),
+                                'created_at'             => $parcel->created_at?->toIso8601String(),
+                            ], JSON_UNESCAPED_UNICODE);
 
                             $rowAccentDot = match ($parcel->status) {
                                 \App\Enums\OutgoingParcelStatus::PENDING    => 'bg-amber-400',
@@ -130,7 +164,10 @@
                                     <span class="w-1.5 h-8 rounded-full shrink-0 {{ $rowAccentDot }}"></span>
                                     <div class="min-w-0">
                                         <div class="flex items-center gap-1.5">
-                                            <span class="font-mono font-black text-slate-900 dark:text-slate-100">#{{ $parcel->receipt_number ?: '—' }}</span>
+                                            <span title="{{ $receiptGlobalCode }}" class="font-mono font-black text-slate-900 dark:text-slate-100">#{{ $parcel->receipt_number ?: '—' }}</span>
+                                            @if($parcel->offline_printed_number !== null && (string) $parcel->offline_printed_number !== (string) $parcel->receipt_number)
+                                                <span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-bold whitespace-nowrap">أولي #{{ $parcel->offline_printed_number }}</span>
+                                            @endif
                                             <span class="font-bold text-slate-800 dark:text-slate-200 truncate max-w-[160px]" title="{{ $parcel->package_type }}">{{ $parcel->package_type }}</span>
                                         </div>
                                         @if($createdAgo)
@@ -185,7 +222,9 @@
                                 <div class="inline-flex items-center justify-end gap-1.5">
                                     <button type="button"
                                             data-card-action="print-receipt"
+                                            data-parcel-id="{{ $parcel->id }}"
                                             data-receipt-url="{{ $receiptUrl }}"
+                                            data-receipt-json="{{ $receiptPayloadJson }}"
                                             class="group h-8 px-3 rounded-lg bg-slate-100 hover:bg-teal-50 text-slate-700 hover:text-teal-700 border border-slate-200 hover:border-teal-300 dark:bg-[#1A222C] dark:hover:bg-teal-500/15 dark:text-slate-200 dark:hover:text-teal-300 dark:border-slate-700 dark:hover:border-teal-500/40 text-xs font-extrabold inline-flex items-center gap-1.5 transition-all">
                                         <span class="material-symbols-outlined text-[16px] text-slate-500 group-hover:text-teal-600 dark:text-slate-400 dark:group-hover:text-teal-300 transition-colors">print</span>
                                         <span>طباعة السند</span>

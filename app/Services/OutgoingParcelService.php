@@ -20,10 +20,62 @@ class OutgoingParcelService
     ) {}
 
     /**
-     * إنشاء طرد صادر جديد للمكتب بحالة pending مع توليد رقم سند تسلسلي خاص بالمكتب.
+     * أعلى رقم سند تسلسلي حالي خاص بالمكتب (0 إن لم توجد طرود بعد).
+     */
+    public function getLastReceiptNumber(Office $office): int
+    {
+        return (int) OutgoingParcel::query()
+            ->where('office_id', $office->id)
+            ->selectRaw('MAX(CAST(receipt_number AS UNSIGNED)) as max_num')
+            ->value('max_num');
+    }
+
+    /**
+     * إنشاء طرد صادر جديد للمكتب بحالة pending مع توليد رقم سند تسلسلي خاص بالمكتب وكود عالمي فريد.
      */
     public function create(Office $office, array $data): OutgoingParcel
     {
+        return $this->createOrSync($office, $data)['parcel'];
+    }
+
+    /**
+     * إنشاء أو مزامنة طرد صادر بشكل Idempotent عبر client_uuid مع تخصيص تسلسلي آمن ومعالجة تصادم الأوفلاين.
+     *
+     * @return array{parcel: OutgoingParcel, idempotent: bool, last_receipt_number: int}
+     */
+    public function createOrSync(Office $office, array $data): array
+    {
+        $rawClientUuid = trim((string) ($data['client_uuid'] ?? ''));
+        $clientUuid = $rawClientUuid !== '' ? strtolower($rawClientUuid) : null;
+
+        $rawRequestedSeq = $data['receipt_number'] ?? null;
+        $requestedSeq = null;
+        if ($rawRequestedSeq !== null && $rawRequestedSeq !== '') {
+            $cleanedSeq = ltrim(trim((string) $rawRequestedSeq), '#');
+            if ($cleanedSeq !== '' && ctype_digit($cleanedSeq) && (int) $cleanedSeq > 0) {
+                $requestedSeq = (int) $cleanedSeq;
+            }
+        }
+
+        // فحص عدم التكرار أولاً قبل أي تحقق من الروابط (حتى لو تغيّرت علاقة شريك بعد إنشاء الطرد أوفلاين)
+        if ($clientUuid !== null) {
+            $existing = OutgoingParcel::query()
+                ->where('client_uuid', $clientUuid)
+                ->first();
+
+            if ($existing !== null) {
+                if ((int) $existing->office_id !== (int) $office->id) {
+                    throw new DomainException('معرّف المزامنة (client_uuid) مستخدم بالفعل لمكتب آخر.');
+                }
+
+                return [
+                    'parcel'              => $existing,
+                    'idempotent'          => true,
+                    'last_receipt_number' => $this->getLastReceiptNumber($office),
+                ];
+            }
+        }
+
         $rawDestinationId = $data['destination_office_id'] ?? null;
         $destinationOfficeId = ($rawDestinationId !== null && $rawDestinationId !== '')
             ? (int) $rawDestinationId
@@ -75,6 +127,8 @@ class OutgoingParcelService
 
         return DB::transaction(function () use (
             $office,
+            $clientUuid,
+            $requestedSeq,
             $destinationOfficeId,
             $externalOfficeName,
             $codAmount,
@@ -82,30 +136,75 @@ class OutgoingParcelService
             $recipientName,
             $notes,
             $data
-        ): OutgoingParcel {
+        ): array {
             Office::query()->whereKey($office->id)->lockForUpdate()->firstOrFail();
 
-            $lastNumber = (int) OutgoingParcel::where('office_id', $office->id)
-                ->selectRaw('MAX(CAST(receipt_number AS UNSIGNED)) as max_num')
-                ->value('max_num');
+            // إعادة فحص Idempotency داخل القفل التزامني لمنع أي سباق بين طلبين متزامنين بنفس client_uuid
+            if ($clientUuid !== null) {
+                $existing = OutgoingParcel::query()
+                    ->where('client_uuid', $clientUuid)
+                    ->first();
 
-            $nextReceiptNumber = (string) ($lastNumber + 1);
+                if ($existing !== null) {
+                    if ((int) $existing->office_id !== (int) $office->id) {
+                        throw new DomainException('معرّف المزامنة (client_uuid) مستخدم بالفعل لمكتب آخر.');
+                    }
 
-            return OutgoingParcel::create([
-                'office_id'             => $office->id,
-                'destination_office_id' => $destinationOfficeId,
-                'external_office_name'  => $externalOfficeName,
-                'sender_name'           => trim((string) ($data['sender_name'] ?? '')),
-                'sender_phone'          => trim((string) ($data['sender_phone'] ?? '')),
-                'recipient_name'        => $recipientName !== '' ? $recipientName : null,
-                'recipient_phone'       => trim((string) ($data['recipient_phone'] ?? '')),
-                'package_type'          => trim((string) ($data['package_type'] ?? 'طرد')) ?: 'طرد',
-                'receipt_number'        => $nextReceiptNumber,
-                'cod_amount'            => $codAmount,
-                'payment_type'          => $paymentType,
-                'notes'                 => $notes !== '' ? $notes : null,
-                'status'                => OutgoingParcelStatus::PENDING,
+                    return [
+                        'parcel'              => $existing,
+                        'idempotent'          => true,
+                        'last_receipt_number' => $this->getLastReceiptNumber($office),
+                    ];
+                }
+            }
+
+            $lastNumber = $this->getLastReceiptNumber($office);
+
+            if ($requestedSeq !== null) {
+                $isTaken = OutgoingParcel::query()
+                    ->where('office_id', $office->id)
+                    ->where('receipt_number', (string) $requestedSeq)
+                    ->exists();
+
+                if (! $isTaken) {
+                    $finalSeq = $requestedSeq;
+                    $offlinePrinted = null;
+                } else {
+                    $finalSeq = $lastNumber + 1;
+                    $offlinePrinted = $requestedSeq;
+                }
+            } else {
+                $finalSeq = $lastNumber + 1;
+                $offlinePrinted = null;
+            }
+
+            $finalReceiptNumber = (string) $finalSeq;
+            $globalReceiptCode = "O{$office->id}-{$finalSeq}";
+
+            $parcel = OutgoingParcel::create([
+                'client_uuid'            => $clientUuid,
+                'office_id'              => $office->id,
+                'destination_office_id'  => $destinationOfficeId,
+                'external_office_name'   => $externalOfficeName,
+                'sender_name'            => trim((string) ($data['sender_name'] ?? '')),
+                'sender_phone'           => trim((string) ($data['sender_phone'] ?? '')),
+                'recipient_name'         => $recipientName !== '' ? $recipientName : null,
+                'recipient_phone'        => trim((string) ($data['recipient_phone'] ?? '')),
+                'package_type'           => trim((string) ($data['package_type'] ?? 'طرد')) ?: 'طرد',
+                'receipt_number'         => $finalReceiptNumber,
+                'global_receipt_code'    => $globalReceiptCode,
+                'offline_printed_number' => $offlinePrinted,
+                'cod_amount'             => $codAmount,
+                'payment_type'           => $paymentType,
+                'notes'                  => $notes !== '' ? $notes : null,
+                'status'                 => OutgoingParcelStatus::PENDING,
             ]);
+
+            return [
+                'parcel'              => $parcel,
+                'idempotent'          => false,
+                'last_receipt_number' => max($lastNumber, $finalSeq),
+            ];
         });
     }
 

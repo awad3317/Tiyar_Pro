@@ -13,6 +13,7 @@ class OutgoingParcel extends Model
     use HasUuids;
 
     protected $fillable = [
+        'client_uuid',
         'office_id',
         'external_partner_link_id',
         'shipment_id',
@@ -24,6 +25,8 @@ class OutgoingParcel extends Model
         'recipient_phone',
         'package_type',
         'receipt_number',
+        'global_receipt_code',
+        'offline_printed_number',
         'cod_amount',
         'payment_type',
         'notes',
@@ -38,12 +41,13 @@ class OutgoingParcel extends Model
     protected function casts(): array
     {
         return [
-            'status'        => OutgoingParcelStatus::class,
-            'payment_type'  => OutgoingPaymentType::class,
-            'cod_amount'    => 'decimal:2',
-            'dispatched_at' => 'datetime',
-            'received_at'   => 'datetime',
-            'cancelled_at'  => 'datetime',
+            'status'                 => OutgoingParcelStatus::class,
+            'payment_type'           => OutgoingPaymentType::class,
+            'cod_amount'             => 'decimal:2',
+            'offline_printed_number' => 'integer',
+            'dispatched_at'          => 'datetime',
+            'received_at'            => 'datetime',
+            'cancelled_at'           => 'datetime',
         ];
     }
 

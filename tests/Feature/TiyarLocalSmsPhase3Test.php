@@ -144,7 +144,8 @@ class TiyarLocalSmsPhase3Test extends TestCase
             ->assertOk();
 
         $parcelsLocalRes->assertSee('js/tiyar-local-sms.js?v=5', false)
-            ->assertSee('js/mursal-core.js?v=25', false)
+            ->assertSee('js/mursal-core.js?v=26', false)
+            ->assertSee('js/outgoing-receipt-print.js?v=1', false)
             ->assertSee('hasNativeAppUpdater', false)
             ->assertSee('window.TiyarApp?.checkForUpdate?.()', false)
             ->assertSee('تحديث التطبيق')
@@ -170,19 +171,22 @@ class TiyarLocalSmsPhase3Test extends TestCase
             ->assertSee('ربط تقارير التسليم (Webhook)');
     }
 
-    public function test_service_worker_and_js_module_contain_v49_and_native_bridge_support(): void
+    public function test_service_worker_and_js_module_contain_v50_and_native_bridge_support(): void
     {
         $swPath = public_path('sw.js');
         $jsPath = public_path('js/tiyar-local-sms.js');
         $printJsPath = public_path('js/shipment-manifest-print.js');
+        $receiptPrintJsPath = public_path('js/outgoing-receipt-print.js');
 
         $this->assertFileExists($swPath);
         $this->assertFileExists($jsPath);
         $this->assertFileExists($printJsPath);
+        $this->assertFileExists($receiptPrintJsPath);
 
         $swContent = file_get_contents($swPath);
-        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v49';", $swContent);
-        $this->assertStringContainsString("'/js/mursal-core.js?v=25'", $swContent);
+        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v50';", $swContent);
+        $this->assertStringContainsString("'/js/mursal-core.js?v=26'", $swContent);
+        $this->assertStringContainsString("'/js/outgoing-receipt-print.js?v=1'", $swContent);
         $this->assertStringContainsString("'/js/tiyar-local-sms.js?v=5'", $swContent);
         $this->assertStringContainsString("'/js/shipment-manifest-print.js?v=25'", $swContent);
         $this->assertStringContainsString("url.pathname.startsWith('/office/local-sms')", $swContent);

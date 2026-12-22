@@ -104,6 +104,8 @@ class GlobalSearchController extends Controller
                 'outgoing_parcels.shipment_id',
                 'outgoing_parcels.destination_office_id',
                 'outgoing_parcels.receipt_number',
+                'outgoing_parcels.global_receipt_code',
+                'outgoing_parcels.offline_printed_number',
                 'outgoing_parcels.package_type',
                 'outgoing_parcels.sender_name',
                 'outgoing_parcels.sender_phone',
@@ -123,6 +125,8 @@ class GlobalSearchController extends Controller
             ->whereNull('shipments.rejected_at')
             ->where(function ($sub) use ($textLike, $receiptLike, $phoneLike) {
                 $sub->where('outgoing_parcels.receipt_number', 'like', $receiptLike)
+                    ->orWhere('outgoing_parcels.global_receipt_code', 'like', $receiptLike)
+                    ->orWhere('outgoing_parcels.offline_printed_number', 'like', $receiptLike)
                     ->orWhere('outgoing_parcels.sender_name', 'like', $textLike)
                     ->orWhere('outgoing_parcels.sender_phone', 'like', $phoneLike)
                     ->orWhere('outgoing_parcels.recipient_name', 'like', $textLike)
@@ -139,9 +143,11 @@ class GlobalSearchController extends Controller
                 $fromOffice = $p->senderOfficeLabel();
 
                 return [
-                    'id'              => (string) $p->id,
-                    'receipt_number'  => (string) ($p->receipt_number ?? ''),
-                    'package_type'    => (string) ($p->package_type ?: 'طرد'),
+                    'id'                     => (string) $p->id,
+                    'receipt_number'         => (string) ($p->receipt_number ?? ''),
+                    'global_receipt_code'    => (string) ($p->global_receipt_code ?? ''),
+                    'offline_printed_number' => $p->offline_printed_number !== null ? (int) $p->offline_printed_number : null,
+                    'package_type'           => (string) ($p->package_type ?: 'طرد'),
                     'sender_name'     => (string) ($p->sender_name ?? ''),
                     'sender_phone'    => (string) ($p->sender_phone ?? ''),
                     'recipient_name'  => (string) ($p->recipient_name ?: 'بدون اسم'),
@@ -167,6 +173,8 @@ class GlobalSearchController extends Controller
                     'destination_office_id',
                     'external_office_name',
                     'receipt_number',
+                    'global_receipt_code',
+                    'offline_printed_number',
                     'package_type',
                     'sender_name',
                     'sender_phone',
@@ -185,6 +193,8 @@ class GlobalSearchController extends Controller
                 ->where('office_id', $office->id)
                 ->where(function ($sub) use ($textLike, $receiptLike, $phoneLike) {
                     $sub->where('receipt_number', 'like', $receiptLike)
+                        ->orWhere('global_receipt_code', 'like', $receiptLike)
+                        ->orWhere('offline_printed_number', 'like', $receiptLike)
                         ->orWhere('sender_name', 'like', $textLike)
                         ->orWhere('sender_phone', 'like', $phoneLike)
                         ->orWhere('recipient_name', 'like', $textLike)
@@ -208,9 +218,11 @@ class GlobalSearchController extends Controller
                     $searchParam = $p->receipt_number ?: $p->recipient_phone;
 
                     return [
-                        'id'                  => (string) $p->id,
-                        'receipt_number'      => (string) ($p->receipt_number ?? ''),
-                        'package_type'        => (string) ($p->package_type ?: 'طرد'),
+                        'id'                     => (string) $p->id,
+                        'receipt_number'         => (string) ($p->receipt_number ?? ''),
+                        'global_receipt_code'    => (string) ($p->global_receipt_code ?? ''),
+                        'offline_printed_number' => $p->offline_printed_number !== null ? (int) $p->offline_printed_number : null,
+                        'package_type'           => (string) ($p->package_type ?: 'طرد'),
                         'sender_name'         => (string) ($p->sender_name ?? ''),
                         'sender_phone'        => (string) ($p->sender_phone ?? ''),
                         'recipient_name'      => (string) ($p->recipient_name ?: 'بدون اسم'),

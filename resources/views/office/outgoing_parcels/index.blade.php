@@ -61,19 +61,30 @@
 
 @section('content')
     @php
-        $officesForJs = $destinationOffices->map(fn ($o) => [
-            'id'    => $o->id,
-            'name'  => $o->name,
-            'branch'=> $o->branch_name ?? '',
-            'label' => $o->branch_name ? ($o->name . ' - ' . $o->branch_name) : $o->name,
-        ])->values();
+        $officesForJs = isset($officesPayload)
+            ? collect($officesPayload)->values()
+            : $destinationOffices->map(fn ($o) => [
+                'id'                => $o->id,
+                'name'              => $o->name,
+                'branch'            => $o->branch_name ?? '',
+                'label'             => $o->branch_name ? ($o->name . ' - ' . $o->branch_name) : $o->name,
+                'delivery_location' => $o->branch_name ? ($o->name . ' - ' . $o->branch_name) : $o->name,
+                'delivery_phone'    => '',
+            ])->values();
     @endphp
 
     <div class="flex-1 flex flex-col"
          @open-outgoing-parcel-modal.window="openModal()"
          @outgoing-search-change.window="handleSearchEvent($event.detail.q)"
          x-data="outgoingParcelsPage({
+             officeId: {{ (int) ($office->id ?? auth('office')->id() ?? 0) }},
+             officeProfile: @js($officePrintProfile ?? null),
+             lastReceiptNumber: {{ (int) ($lastReceiptNumber ?? 0) }},
+             initialOfflineParcels: @js($initialOfflineParcels ?? []),
              baseUrl: @js(route('office.outgoing-parcels.index')),
+             storeUrl: @js(route('office.outgoing-parcels.store')),
+             bootstrapUrl: @js(route('office.outgoing-parcels.bootstrap')),
+             syncUrl: @js(route('office.outgoing-parcels.sync')),
              hasErrors: {{ $errors->any() ? 'true' : 'false' }},
              initialStatus: @js($statusFilter),
              initialSearch: @js($search),
@@ -175,6 +186,114 @@
                 </div>
             @endif
 
+            {{-- شريط تنبيه الطرود الصادرة المحفوظة محلياً بانتظار المزامنة --}}
+            <template x-if="pendingOfflineParcels.length > 0">
+                <div class="rounded-2xl bg-amber-50 border border-amber-300/90 lg:dark:bg-amber-500/15 lg:dark:border-amber-500/35 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-amber-900 lg:dark:text-amber-200 shadow-2xs">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span class="material-symbols-outlined text-lg text-amber-600 lg:dark:text-amber-400 shrink-0">cloud_off</span>
+                        <span class="truncate" x-text="'لديك (' + pendingOfflineParcels.length + ') طرد صادر محفوظ محلياً بانتظار المزامنة'"></span>
+                    </div>
+                    <button type="button"
+                            @click="syncOutgoingOfflineQueue(false)"
+                            :disabled="isSyncingOutgoing"
+                            class="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold shrink-0 disabled:opacity-60 inline-flex items-center gap-1 transition-colors">
+                        <span class="material-symbols-outlined text-[15px]" :class="isSyncingOutgoing && 'animate-spin'">sync</span>
+                        <span x-text="isSyncingOutgoing ? 'جاري المزامنة...' : 'مزامنة الآن'"></span>
+                    </button>
+                </div>
+            </template>
+
+            {{-- عرض فوري للطرود الصادرة المنشأة أوفلاين (قبل المزامنة) مع زر طباعة فورية --}}
+            <template x-if="filteredPendingOfflineParcels.length > 0">
+                <div class="space-y-2.5">
+                    {{-- بطاقات الجوال أو وضع البطاقات على الكمبيوتر --}}
+                    <div :class="desktopView === 'table' ? 'lg:hidden' : 'lg:space-y-0 lg:grid lg:grid-cols-2 2xl:grid-cols-3 lg:gap-4'"
+                         class="space-y-2.5">
+                        <template x-for="p in filteredPendingOfflineParcels" :key="p.local_key">
+                            <article class="bg-white lg:dark:bg-[#24303F] border-2 border-dashed border-amber-400 rounded-2xl p-4 shadow-sm space-y-2.5">
+                                <div class="flex items-start justify-between gap-2">
+                                    <div class="min-w-0">
+                                        <h3 class="text-sm font-extrabold text-slate-900 lg:dark:text-slate-100 truncate" x-text="p.package_type"></h3>
+                                        <div class="flex flex-wrap items-center gap-1.5 mt-1">
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-900 text-white text-[11px] font-mono font-black" x-text="'سند #' + p.receipt_number"></span>
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-extrabold">بانتظار المزامنة</span>
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold" x-text="(p.is_external ? 'خارجي: ' : 'فرع: ') + p.destination_label"></span>
+                                        </div>
+                                    </div>
+                                    <span class="text-[11px] font-extrabold px-2 py-0.5 rounded-md border shrink-0"
+                                          :class="p.payment_type === 'deferred' ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'"
+                                          x-text="p.payment_label + ': ' + Math.round(Number(p.cod_amount || 0)).toLocaleString('en-US') + ' ر.ي'"></span>
+                                </div>
+
+                                <div class="bg-slate-50 lg:dark:bg-[#1A222C] rounded-xl p-2.5 grid grid-cols-2 gap-2 text-xs border border-slate-100 lg:dark:border-slate-700/60">
+                                    <div class="min-w-0">
+                                        <p class="text-[10px] text-slate-400 font-bold">المرسل</p>
+                                        <p class="font-bold text-slate-800 lg:dark:text-slate-100 truncate" x-text="p.sender_name"></p>
+                                        <p class="text-[11px] font-mono text-slate-500 dir-ltr text-right" x-text="p.sender_phone"></p>
+                                    </div>
+                                    <div class="min-w-0">
+                                        <p class="text-[10px] text-slate-400 font-bold">المستلم</p>
+                                        <p class="font-bold text-slate-800 lg:dark:text-slate-100 truncate" x-text="p.recipient_name || 'بدون اسم'"></p>
+                                        <p class="text-[11px] font-mono text-slate-500 dir-ltr text-right" x-text="p.recipient_phone"></p>
+                                    </div>
+                                </div>
+
+                                <div class="flex items-center justify-between gap-2 pt-1">
+                                    <span class="text-[10px] font-mono text-slate-400 dir-ltr" x-text="p.global_receipt_code"></span>
+                                    <button type="button"
+                                            @click="printOfflineParcelObject(p)"
+                                            class="h-8 px-3 rounded-lg bg-slate-900 hover:bg-teal-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors">
+                                        <span class="material-symbols-outlined text-[16px]">print</span>
+                                        <span>طباعة السند</span>
+                                    </button>
+                                </div>
+                            </article>
+                        </template>
+                    </div>
+
+                    {{-- صفوف جدول سطح المكتب للطرود المعلقة أوفلاين --}}
+                    <div x-show="desktopView === 'table'" x-cloak class="hidden lg:block bg-white dark:bg-[#24303F] rounded-2xl border-2 border-dashed border-amber-400 overflow-hidden shadow-2xs">
+                        <table class="w-full text-right border-collapse">
+                            <tbody class="divide-y divide-amber-100 dark:divide-slate-700/60 text-xs">
+                                <template x-for="p in filteredPendingOfflineParcels" :key="'tbl_' + p.local_key">
+                                    <tr class="bg-amber-50/30 dark:bg-amber-500/5">
+                                        <td class="py-3 pr-4 pl-3">
+                                            <div class="flex items-center gap-2">
+                                                <span class="font-mono font-black text-slate-900 dark:text-slate-100" x-text="'#' + p.receipt_number"></span>
+                                                <span class="font-bold text-slate-800 dark:text-slate-200 truncate max-w-[140px]" x-text="p.package_type"></span>
+                                                <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-extrabold shrink-0">بانتظار المزامنة</span>
+                                            </div>
+                                        </td>
+                                        <td class="py-3 px-3">
+                                            <p class="font-bold text-slate-800 dark:text-slate-100 truncate max-w-[130px]" x-text="p.sender_name"></p>
+                                            <p class="text-[11px] font-mono text-slate-500 dir-ltr text-right" x-text="p.sender_phone"></p>
+                                        </td>
+                                        <td class="py-3 px-3">
+                                            <p class="font-bold text-slate-800 dark:text-slate-100 truncate max-w-[130px]" x-text="p.recipient_name || 'بدون اسم'"></p>
+                                            <p class="text-[11px] font-mono text-slate-500 dir-ltr text-right" x-text="p.recipient_phone"></p>
+                                        </td>
+                                        <td class="py-3 px-3 font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[150px]" x-text="(p.is_external ? 'خارجي: ' : 'فرع: ') + p.destination_label"></td>
+                                        <td class="py-3 px-3 whitespace-nowrap">
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-extrabold"
+                                                  :class="p.payment_type === 'deferred' ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'"
+                                                  x-text="p.payment_label + ': ' + Math.round(Number(p.cod_amount || 0)).toLocaleString('en-US') + ' ر.ي'"></span>
+                                        </td>
+                                        <td class="py-3 pr-3 pl-4 text-left whitespace-nowrap">
+                                            <button type="button"
+                                                    @click="printOfflineParcelObject(p)"
+                                                    class="h-8 px-3 rounded-lg bg-slate-900 hover:bg-teal-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors">
+                                                <span class="material-symbols-outlined text-[16px]">print</span>
+                                                <span>طباعة السند</span>
+                                            </button>
+                                        </td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </template>
+
             {{-- قائمة كروت الطرود الصادرة (تُحدث لحظياً عبر AJAX مع Event Delegation لضمان بقاء التفاعل بعد الاستبدال) --}}
             <div x-ref="cardsContainer"
                  @click="handleCardContainerClick($event)"
@@ -203,9 +322,10 @@
                     </button>
                 </div>
 
-                {{-- نموذج الإضافة / التعديل --}}
+                {{-- نموذج الإضافة / التعديل (يدعم الإنشاء أوفلاين بالكامل عبر data-offline-capable) --}}
                 <form method="POST"
                       action="{{ route('office.outgoing-parcels.store') }}"
+                      data-offline-capable="true"
                       class="flex flex-col flex-1 min-h-0"
                       @submit="handleParcelFormSubmit($event)">
                     @csrf
@@ -734,7 +854,16 @@
             : null;
 
         return {
+            officeId: Number(config.officeId || 0),
+            officeProfile: config.officeProfile || null,
+            lastReceiptNumber: Number(config.lastReceiptNumber || 0),
+            initialOfflineParcels: Array.isArray(config.initialOfflineParcels) ? config.initialOfflineParcels : [],
             baseUrl: config.baseUrl || '/office/outgoing-parcels',
+            storeUrl: config.storeUrl || config.baseUrl || '/office/outgoing-parcels',
+            bootstrapUrl: config.bootstrapUrl || '/office/outgoing-parcels/bootstrap',
+            syncUrl: config.syncUrl || '/office/outgoing-parcels/sync',
+            pendingOfflineParcels: [],
+            isSyncingOutgoing: false,
             showModal: Boolean(config.hasErrors),
             modalMode: 'create',
             editingParcelId: null,
@@ -784,7 +913,7 @@
             },
             sizes: ['كبير', 'وسط', 'صغير'],
 
-            init() {
+            async init() {
                 this._vpHandler = () => {
                     if (!this.showModal) return;
                     if (this._vpRafId) return;
@@ -805,47 +934,145 @@
                     this.attachViewportListeners();
                 }
 
-                // تخزين سندات الطرود المعروضة في الكاش بالخلفية لضمان جاهزية إعادة طباعتها أوفلاين على الكمبيوتر
-                this.scheduleReceiptPrecache();
-            },
+                // تهيئة قاعدة البيانات المحلية MursalDB لحفظ هوية المكتب وآخر رقم سند والطرود للطباعة والإنشاء أوفلاين
+                if (window.MursalDB && this.officeId) {
+                    try {
+                        await window.MursalDB.open();
+                        if (this.officeProfile || this.initialOfflineParcels.length > 0 || this.lastReceiptNumber > 0) {
+                            await window.MursalDB.saveOutgoingBootstrap(this.officeId, {
+                                office: this.officeProfile,
+                                destination_offices: this.offices,
+                                last_receipt_number: this.lastReceiptNumber,
+                                parcels: this.initialOfflineParcels,
+                                replace_synced: false,
+                            });
+                        } else {
+                            const cachedMeta = await window.MursalDB.getOutgoingMeta(this.officeId);
+                            if (cachedMeta?.office && !this.officeProfile) {
+                                this.officeProfile = cachedMeta.office;
+                            }
+                            if (cachedMeta?.last_receipt_number) {
+                                this.lastReceiptNumber = Math.max(this.lastReceiptNumber, Number(cachedMeta.last_receipt_number));
+                            }
+                        }
+                        await this.reloadPendingOfflineParcels();
+                    } catch (e) {
+                        console.warn('Outgoing IndexedDB init warning:', e);
+                    }
+                }
 
-            scheduleReceiptPrecache() {
-                if (!navigator.onLine || !('caches' in window)) return;
-                const runner = () => this.precacheVisibleReceipts();
-                if (typeof window.requestIdleCallback === 'function') {
-                    window.requestIdleCallback(runner, { timeout: 2500 });
-                } else {
-                    setTimeout(runner, 900);
+                window.__mursalPageRefresh = () => this.refreshFromServer();
+
+                window.addEventListener('outgoing-parcels-synced', async (ev) => {
+                    const detail = ev?.detail || {};
+                    await this.reloadPendingOfflineParcels();
+                    if (detail.last_receipt_number !== undefined) {
+                        this.lastReceiptNumber = Math.max(this.lastReceiptNumber, Number(detail.last_receipt_number || 0));
+                    }
+                    if (Array.isArray(detail.collisions) && detail.collisions.length > 0) {
+                        const first = detail.collisions[0];
+                        this.notifyToast(
+                            `تنبيه تعارض أوفلاين: تم اعتماد رقم سند #${first.to} بدلاً من #${first.from} (${first.global_receipt_code}).`,
+                            'warning'
+                        );
+                    }
+                    if (navigator.onLine) {
+                        this.fetchFilteredList();
+                    }
+                });
+
+                window.addEventListener('online', async () => {
+                    await this.syncOutgoingOfflineQueue(true);
+                    await this.fetchOutgoingBootstrap();
+                });
+
+                if (navigator.onLine) {
+                    if (this.pendingOfflineParcels.length > 0) {
+                        this.syncOutgoingOfflineQueue(true);
+                    }
+                    this.fetchOutgoingBootstrap();
                 }
             },
 
-            async precacheVisibleReceipts() {
-                if (!navigator.onLine || !('caches' in window) || !this.$refs.cardsContainer) return;
+            get filteredPendingOfflineParcels() {
+                const q = this.norm(this.searchQuery || '');
+                return (this.pendingOfflineParcels || []).filter((p) => {
+                    const matchesStatus = !this.activeStatus || this.activeStatus === 'all' || this.activeStatus === 'pending';
+                    if (!matchesStatus) return false;
+                    if (!q) return true;
+                    const haystack = [
+                        p.receipt_number,
+                        p.global_receipt_code,
+                        p.sender_name,
+                        p.sender_phone,
+                        p.recipient_name,
+                        p.recipient_phone,
+                        p.package_type,
+                        p.destination_label,
+                    ].join(' ');
+                    return this.norm(haystack).includes(q);
+                });
+            },
+
+            async reloadPendingOfflineParcels() {
+                if (!window.MursalDB || !this.officeId) return;
                 try {
-                    const buttons = Array.from(this.$refs.cardsContainer.querySelectorAll('[data-receipt-url]'));
-                    if (buttons.length === 0) return;
-
-                    const keys = await caches.keys();
-                    const pwaCacheName = keys.find(k => k.startsWith('mursal-pwa-')) || 'mursal-pwa-v40';
-                    const cache = await caches.open(pwaCacheName);
-
-                    for (const btn of buttons) {
-                        if (!navigator.onLine) break;
-                        const rawUrl = btn.getAttribute('data-receipt-url');
-                        if (!rawUrl) continue;
-
-                        const parsed = new URL(rawUrl, window.location.origin);
-                        const alreadyCached = await cache.match(parsed.pathname, { ignoreVary: true });
-                        if (alreadyCached) continue;
-
-                        try {
-                            const res = await fetch(parsed.href, { credentials: 'same-origin' });
-                            if (res && res.status === 200) {
-                                await cache.put(parsed.pathname, res.clone());
-                            }
-                        } catch (_) {}
-                    }
+                    const allLocal = await window.MursalDB.getLocalOutgoingParcels(this.officeId);
+                    this.pendingOfflineParcels = allLocal.filter((p) => p && p.sync_status === 'pending');
                 } catch (_) {}
+            },
+
+            async fetchOutgoingBootstrap() {
+                if (!navigator.onLine || !window.MursalDB || !this.officeId) return;
+                try {
+                    const res = await fetch(this.bootstrapUrl + '?_t=' + Date.now(), {
+                        cache: 'no-store',
+                        headers: {
+                            'Accept': 'application/json',
+                            'X-Requested-With': 'XMLHttpRequest',
+                        },
+                    });
+                    if (!res.ok) return;
+                    const data = await res.json().catch(() => null);
+                    if (!data || !data.ok) return;
+
+                    if (data.office) this.officeProfile = data.office;
+                    if (Array.isArray(data.destination_offices) && data.destination_offices.length > 0) {
+                        this.offices = data.destination_offices;
+                    }
+                    if (data.last_receipt_number !== undefined) {
+                        this.lastReceiptNumber = Math.max(this.lastReceiptNumber, Number(data.last_receipt_number || 0));
+                    }
+
+                    await window.MursalDB.saveOutgoingBootstrap(this.officeId, data);
+                    await this.reloadPendingOfflineParcels();
+                } catch (_) {
+                    // تجاهل الخطأ الصامت والاستمرار بالعمل من البيانات المخزنة محلياً
+                }
+            },
+
+            async syncOutgoingOfflineQueue(silent = false) {
+                if (this.isSyncingOutgoing || !window.MursalDB || !navigator.onLine) return;
+                this.isSyncingOutgoing = true;
+                try {
+                    const res = await window.MursalDB.flushOutgoingQueue(() => {});
+                    await this.reloadPendingOfflineParcels();
+                    if (!silent && res && res.ok) {
+                        const syncedCount = Number(res.synced_count || 0);
+                        if (syncedCount > 0) {
+                            this.notifyToast(`تمت مزامنة (${syncedCount}) طرد صادر مع السيرفر بنجاح!`, 'success');
+                        }
+                    }
+                } finally {
+                    this.isSyncingOutgoing = false;
+                }
+            },
+
+            async refreshFromServer() {
+                if (!navigator.onLine) return;
+                await this.syncOutgoingOfflineQueue(true);
+                await this.fetchFilteredList();
+                await this.fetchOutgoingBootstrap();
             },
 
             attachViewportListeners() {
@@ -921,10 +1148,16 @@
 
                 const action = btn.getAttribute('data-card-action');
                 if (action === 'print-receipt') {
-                    const receiptUrl = btn.getAttribute('data-receipt-url');
-                    if (receiptUrl) {
-                        this.printReceipt(receiptUrl);
+                    const receiptUrl = btn.getAttribute('data-receipt-url') || '';
+                    const parcelId = btn.getAttribute('data-parcel-id') || '';
+                    let inlineParcel = null;
+                    const rawReceiptJson = btn.getAttribute('data-receipt-json');
+                    if (rawReceiptJson) {
+                        try {
+                            inlineParcel = JSON.parse(rawReceiptJson);
+                        } catch (_) {}
                     }
+                    this.printReceipt(receiptUrl, parcelId, inlineParcel);
                     return;
                 }
 
@@ -968,112 +1201,70 @@
                 }
             },
 
-            async printReceipt(url) {
-                if (!url) return;
-                const fallbackUrl = url + (url.includes('?') ? '&' : '?') + 'auto_print=1';
-
-                // داخل تطبيق أندرويد المدمج: فتح السند مباشرة ليطبع WebView الرئيسي السند الفعلي بدلاً من iframe المخفي
-                if (window.TiyarApp && typeof window.TiyarApp.printPage === 'function') {
-                    if (!navigator.onLine) {
-                        try {
-                            if ('caches' in window) {
-                                const parsed = new URL(url, window.location.origin);
-                                const cachedRes = (await caches.match(parsed.pathname, { ignoreVary: true }))
-                                    || (await caches.match(url, { ignoreVary: true }));
-                                if (!cachedRes) {
-                                    this.notifyToast('سند هذا الطرد غير محفوظ محلياً بعد؛ يرجى الاتصال بالإنترنت لطباعته لأول مرة.', true);
-                                    return;
-                                }
-                            }
-                        } catch (_) {}
-                    }
-                    window.location.href = fallbackUrl;
-                    return;
+            async resolveOfficePrintInfo() {
+                if (this.officeProfile && this.officeProfile.name) {
+                    return this.officeProfile;
                 }
-
-                const mountPrintIframe = (configureFrame) => {
-                    let iframe = document.getElementById('outgoing-receipt-print-iframe');
-                    if (iframe) {
-                        iframe.remove();
-                    }
-                    iframe = document.createElement('iframe');
-                    iframe.id = 'outgoing-receipt-print-iframe';
-                    iframe.setAttribute('aria-hidden', 'true');
-                    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
-
-                    iframe.onload = () => {
-                        const triggerPrint = () => {
-                            setTimeout(() => {
-                                try {
-                                    if (iframe.contentWindow) {
-                                        iframe.contentWindow.focus();
-                                        iframe.contentWindow.print();
-                                    } else if (navigator.onLine) {
-                                        window.open(fallbackUrl, '_blank');
-                                    }
-                                } catch (e) {
-                                    if (navigator.onLine) {
-                                        window.open(fallbackUrl, '_blank');
-                                    }
-                                }
-                            }, 220);
-                        };
-
-                        try {
-                            const docFonts = iframe.contentDocument?.fonts;
-                            if (docFonts && docFonts.ready) {
-                                Promise.race([
-                                    docFonts.ready,
-                                    new Promise((resolve) => setTimeout(resolve, 600))
-                                ]).then(triggerPrint);
-                            } else {
-                                triggerPrint();
-                            }
-                        } catch (e) {
-                            triggerPrint();
-                        }
-                    };
-
-                    document.body.appendChild(iframe);
-                    configureFrame(iframe);
-                };
-
-                // في وضع عدم الاتصال: طباعة السند المحفوظ محلياً مباشرة بدون أي حاجة للسيرفر
-                if (!navigator.onLine) {
+                if (window.MursalDB && this.officeId) {
                     try {
-                        if ('caches' in window) {
-                            const parsed = new URL(url, window.location.origin);
-                            const cachedRes = (await caches.match(parsed.pathname, { ignoreVary: true }))
-                                || (await caches.match(url, { ignoreVary: true }));
-
-                            if (cachedRes) {
-                                let html = await cachedRes.text();
-                                const baseTag = `<base href="${window.location.origin}/">`;
-                                if (/<head[^>]*>/i.test(html)) {
-                                    html = html.replace(/<head([^>]*)>/i, `<head$1>${baseTag}`);
-                                } else {
-                                    html = baseTag + html;
-                                }
-                                mountPrintIframe((iframe) => {
-                                    iframe.srcdoc = html;
-                                });
-                                return;
-                            }
+                        const meta = await window.MursalDB.getOutgoingMeta(this.officeId);
+                        if (meta?.office) {
+                            this.officeProfile = meta.office;
+                            return meta.office;
                         }
                     } catch (_) {}
+                }
+                return { id: this.officeId, name: 'مكتب مُرسَل' };
+            },
 
-                    this.notifyToast('سند هذا الطرد غير محفوظ محلياً بعد؛ يرجى الاتصال بالإنترنت لطباعته لأول مرة.', true);
+            async printOfflineParcelObject(parcel) {
+                if (!parcel) return;
+                const officeInfo = await this.resolveOfficePrintInfo();
+                if (window.MursalOutgoingReceiptPrint && typeof window.MursalOutgoingReceiptPrint.print === 'function') {
+                    window.MursalOutgoingReceiptPrint.print(parcel, officeInfo);
+                    return;
+                }
+                if (parcel.receipt_url) {
+                    window.location.href = parcel.receipt_url + (parcel.receipt_url.includes('?') ? '&' : '?') + 'auto_print=1';
+                }
+            },
+
+            async printReceipt(url, parcelId = null, inlineParcel = null) {
+                // 1. البحث الفوري عن بيانات الطرد محلياً (Zero Server Dependency)
+                let targetParcel = inlineParcel || null;
+
+                if (!targetParcel && parcelId) {
+                    targetParcel = (this.pendingOfflineParcels || []).find(
+                        (p) => String(p.id) === String(parcelId) || String(p.local_key) === String(parcelId)
+                    ) || null;
+                }
+
+                if (!targetParcel && window.MursalDB && this.officeId) {
+                    let lookupKey = parcelId;
+                    if (!lookupKey && url) {
+                        const match = String(url).match(/\/outgoing-parcels\/([^/?#]+)\/receipt/i);
+                        if (match && match[1]) lookupKey = match[1];
+                    }
+                    if (lookupKey) {
+                        try {
+                            targetParcel = await window.MursalDB.findLocalOutgoingParcel(this.officeId, lookupKey);
+                        } catch (_) {}
+                    }
+                }
+
+                if (targetParcel && window.MursalOutgoingReceiptPrint && typeof window.MursalOutgoingReceiptPrint.print === 'function') {
+                    const officeInfo = await this.resolveOfficePrintInfo();
+                    window.MursalOutgoingReceiptPrint.print(targetParcel, officeInfo);
                     return;
                 }
 
-                try {
-                    mountPrintIframe((iframe) => {
-                        iframe.onerror = () => {
-                            window.open(fallbackUrl, '_blank');
-                        };
-                        iframe.src = url;
-                    });
-                } catch (e) {
+                // 2. مسار احتياطي فقط في حال لم يتوفر السكربت أو السجل المحلي بعد
+                if (url) {
+                    const fallbackUrl = url + (url.includes('?') ? '&' : '?') + 'auto_print=1';
+                    if (window.TiyarApp && typeof window.TiyarApp.printPage === 'function') {
+                        window.location.href = fallbackUrl;
+                        return;
+                    }
                     window.open(fallbackUrl, '_blank');
                 }
             },
@@ -1156,7 +1347,6 @@
                             if (window.Alpine) {
                                 window.Alpine.initTree(this.$refs.cardsContainer);
                             }
-                            this.scheduleReceiptPrecache();
                         }
                         window.history.replaceState({}, '', cleanUrl);
                     }
@@ -1419,9 +1609,6 @@
             },
 
             openModal() {
-                if (typeof window.requireOnlineAction === 'function' && !window.requireOnlineAction('إضافة طرد صادر جديد تتطلب اتصالاً بالإنترنت لضمان إصدار رقم سند رسمي متسلسل.')) {
-                    return;
-                }
                 this.modalMode = 'create';
                 this.editingParcelId = null;
                 this.editingReceiptNumber = '';
@@ -1485,20 +1672,197 @@
             },
 
             handleParcelFormSubmit(event) {
-                if (typeof window.requireOnlineAction === 'function' && !window.requireOnlineAction()) {
-                    event.preventDefault();
-                    return;
-                }
+                event.preventDefault();
                 if (this.submittingModal) {
-                    event.preventDefault();
                     return;
                 }
                 if (this.modalMode === 'edit') {
-                    event.preventDefault();
+                    if (typeof window.requireOnlineAction === 'function' && !window.requireOnlineAction()) {
+                        return;
+                    }
                     this.submitEditParcelForm();
                     return;
                 }
+                this.submitCreateParcelForm();
+            },
+
+            async saveOutgoingOfflineLocally(payload, clientUuid) {
+                if (!window.MursalDB || !this.officeId) {
+                    this.notifyToast('تعذر الوصول إلى ذاكرة الجهاز لحفظ الطرد محلياً.', true);
+                    return null;
+                }
+                const localParcel = await window.MursalDB.createOfflineOutgoingParcel(this.officeId, {
+                    ...payload,
+                    client_uuid: clientUuid,
+                });
+                this.lastReceiptNumber = Math.max(this.lastReceiptNumber, Number(localParcel.receipt_number || 0));
+                await this.reloadPendingOfflineParcels();
+                this.updateCounts({
+                    ...this.counts,
+                    all: Number(this.counts.all || 0) + 1,
+                    pending: Number(this.counts.pending || 0) + 1,
+                });
+                this.submittingModal = false;
+                this.closeModal();
+                this.notifyToast(
+                    `تم حفظ الطرد محلياً برقم سند #${localParcel.receipt_number} (${localParcel.global_receipt_code}) — جاهز للطباعة فوراً!`,
+                    'warning'
+                );
+                return localParcel;
+            },
+
+            async submitCreateParcelForm() {
+                if (this.submittingModal) return;
+
+                const cleanSenderPhone = this.sanitizePhone(this.senderPhone);
+                const cleanRecipientPhone = this.sanitizePhone(this.recipientPhone);
+                const cleanDestType = this.destType === 'external' ? 'external' : 'office';
+                const destOfficeId = cleanDestType === 'office' && this.selectedOfficeId !== '' ? Number(this.selectedOfficeId) : null;
+                const extName = cleanDestType === 'external' ? (this.externalOfficeName || this.destinationQuery || '').trim() : null;
+                const destLabel = cleanDestType === 'office'
+                    ? (this.offices.find(o => String(o.id) === String(destOfficeId))?.label || this.destinationQuery || '').trim()
+                    : (extName || '');
+
+                if (cleanDestType === 'office' && !destOfficeId) {
+                    this.notifyToast('يرجى اختيار الفرع المستلم من القائمة أو كتابة اسم مكتب خارجي.', true);
+                    return;
+                }
+                if (cleanDestType === 'external' && !extName) {
+                    this.notifyToast('يرجى إدخال اسم المكتب الخارجي.', true);
+                    return;
+                }
+                if (!this.isValidPhone(cleanSenderPhone)) {
+                    this.notifyToast('رقم هاتف المرسل غير صالح (9 أرقام تبدأ بـ 70/71/73/77/78).', true);
+                    return;
+                }
+                if (!this.isValidPhone(cleanRecipientPhone)) {
+                    this.notifyToast('رقم هاتف المستلم غير صالح (9 أرقام تبدأ بـ 70/71/73/77/78).', true);
+                    return;
+                }
+
+                const clientUuid = window.MursalOutgoingStore?.generateClientUuid
+                    ? window.MursalOutgoingStore.generateClientUuid()
+                    : ('xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+                        const r = (Math.random() * 16) | 0;
+                        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+                    }));
+
+                const payload = {
+                    client_uuid: clientUuid,
+                    destination_type: cleanDestType,
+                    destination_office_id: destOfficeId,
+                    external_office_name: extName,
+                    destination_label: destLabel,
+                    sender_name: (this.senderName || '').trim(),
+                    sender_phone: cleanSenderPhone,
+                    recipient_name: (this.recipientName || '').trim(),
+                    recipient_phone: cleanRecipientPhone,
+                    package_type: (this.packageType || '').trim(),
+                    cod_amount: this.codAmount,
+                    payment_type: this.paymentType,
+                    notes: (this.notes || '').trim(),
+                };
+
                 this.submittingModal = true;
+
+                // وضع الأوفلاين الفوري: حفظ محلي ذرّي مع ترقيم تسلسلي + جاهزية فورية للطباعة
+                if (!navigator.onLine) {
+                    try {
+                        await this.saveOutgoingOfflineLocally(payload, clientUuid);
+                    } catch (err) {
+                        this.submittingModal = false;
+                        console.error('Offline outgoing create failed:', err);
+                        this.notifyToast('تعذر حفظ الطرد محلياً، يرجى المحاولة مجدداً.', true);
+                    }
+                    return;
+                }
+
+                const token = document.querySelector('meta[name="csrf-token"]')?.content || '';
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 7000);
+
+                try {
+                    const res = await fetch(this.storeUrl, {
+                        method: 'POST',
+                        cache: 'no-store',
+                        headers: {
+                            'Accept': 'application/json',
+                            'Content-Type': 'application/json',
+                            'X-Requested-With': 'XMLHttpRequest',
+                            'X-CSRF-TOKEN': token,
+                        },
+                        body: JSON.stringify(payload),
+                        signal: controller.signal,
+                    });
+                    clearTimeout(timer);
+
+                    if (res.status === 422) {
+                        const errData = await res.json().catch(() => ({}));
+                        let firstValidationErr = '';
+                        if (errData?.errors && typeof errData.errors === 'object') {
+                            const firstField = Object.values(errData.errors)[0];
+                            if (Array.isArray(firstField) && firstField.length > 0) {
+                                firstValidationErr = firstField[0];
+                            }
+                        }
+                        this.submittingModal = false;
+                        this.notifyToast(firstValidationErr || errData.message || 'يرجى مراجعة بيانات الطرد.', true);
+                        return;
+                    }
+
+                    if (!res.ok) {
+                        throw new Error('Server HTTP ' + res.status);
+                    }
+
+                    const data = await res.json().catch(() => ({}));
+                    if (!data.ok) {
+                        this.submittingModal = false;
+                        this.notifyToast(data.message || 'تعذر تسجيل الطرد الصادر.', true);
+                        return;
+                    }
+
+                    if (data.parcel && window.MursalDB && this.officeId) {
+                        await window.MursalDB.upsertLocalOutgoingParcel(this.officeId, data.parcel, data.last_receipt_number);
+                    }
+                    if (data.last_receipt_number !== undefined) {
+                        this.lastReceiptNumber = Math.max(this.lastReceiptNumber, Number(data.last_receipt_number || 0));
+                    }
+
+                    this.updateCounts(data.counts);
+                    this.submittingModal = false;
+                    this.closeModal();
+
+                    if (window.innerWidth >= 1024 || !data.card_html || !this.$refs.cardsContainer) {
+                        await this.fetchFilteredList();
+                    } else if (this.activeStatus === 'all' || this.activeStatus === 'pending') {
+                        const cardsWrapper = this.$refs.cardsContainer.querySelector('.mursal-desktop-cards');
+                        if (cardsWrapper) {
+                            const emptyState = cardsWrapper.querySelector(':scope > div');
+                            if (emptyState && !cardsWrapper.querySelector('[data-outgoing-parcel-id]')) {
+                                emptyState.remove();
+                            }
+                            cardsWrapper.insertAdjacentHTML('afterbegin', data.card_html.trim());
+                            const inserted = cardsWrapper.firstElementChild;
+                            if (inserted && window.Alpine) {
+                                window.Alpine.initTree(inserted);
+                            }
+                        } else {
+                            await this.fetchFilteredList();
+                        }
+                    }
+
+                    const numLabel = data.parcel?.receipt_number ? ` (#${data.parcel.receipt_number})` : '';
+                    this.notifyToast((data.message || 'تم تسجيل الطرد الصادر بنجاح.') + numLabel, false);
+                } catch (err) {
+                    clearTimeout(timer);
+                    // عند انقطاع الشبكة أو انتهاء المهلة أو خطأ 5xx ننتقل بسلاسة للحفظ المحلي أوفلاين بدون تعطيل الموظف
+                    try {
+                        await this.saveOutgoingOfflineLocally(payload, clientUuid);
+                    } catch (_) {
+                        this.submittingModal = false;
+                        this.notifyToast('تعذر الاتصال بالخادم أو حفظ الطرد محلياً.', true);
+                    }
+                }
             },
 
             async submitEditParcelForm() {

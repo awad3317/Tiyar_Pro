@@ -5,7 +5,7 @@
  */
 (() => {
     const DB_NAME = 'MursalDB';
-    const DB_VERSION = 10; // ترقية لإضافة جدول الطرود القادمة في الطريق (أوفلاين)
+    const DB_VERSION = 11; // ترقية لإضافة جداول الطرود الصادرة والسندات أوفلاين
 
     // قائمة الجداول المطلوبة للنظام حالياً ومستقبلاً
     const STORES = {
@@ -16,6 +16,20 @@
         scannableParcels: 'outgoing_scannable_parcels', // الطرود الصادرة الجاهزة للمسح أوفلاين
         shipmentQueue: 'shipment_sync_queue',        // طابور عمليات الشحنات الأوفلاين
         transitParcels: 'transit_parcels',           // الطرود القادمة في الطريق (أوفلاين + أونلاين)
+        outgoingMeta: 'outgoing_meta',               // بيانات هوية المكتب وآخر رقم سند متسلسل
+        outgoingParcels: 'outgoing_parcels',         // الطرود الصادرة والسندات (أوفلاين + أونلاين)
+        outgoingSyncQueue: 'outgoing_sync_queue',    // طابور مزامنة إنشاء الطرود الصادرة أوفلاين
+    };
+
+    const generateClientUuid = () => {
+        if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+            return crypto.randomUUID().toLowerCase();
+        }
+        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+            const r = (Math.random() * 16) | 0;
+            const v = c === 'x' ? r : (r & 0x3) | 0x8;
+            return v.toString(16);
+        });
     };
 
     const plain = (val) => JSON.parse(JSON.stringify(val));
@@ -84,6 +98,27 @@
                     if (!db.objectStoreNames.contains(STORES.transitParcels)) {
                         const transitStore = db.createObjectStore(STORES.transitParcels, { keyPath: 'id' });
                         transitStore.createIndex('destination_office_id', 'destination_office_id', { unique: false });
+                    }
+
+                    // 4. جداول الطرود الصادرة والسندات أوفلاين (إضافية فقط دون المساس بأي جدول سابق)
+                    if (!db.objectStoreNames.contains(STORES.outgoingMeta)) {
+                        db.createObjectStore(STORES.outgoingMeta, { keyPath: 'office_id' });
+                    }
+
+                    if (!db.objectStoreNames.contains(STORES.outgoingParcels)) {
+                        const outgoingStore = db.createObjectStore(STORES.outgoingParcels, { keyPath: 'local_key' });
+                        outgoingStore.createIndex('office_id', 'office_id', { unique: false });
+                        outgoingStore.createIndex('client_uuid', 'client_uuid', { unique: false });
+                        outgoingStore.createIndex('receipt_number', 'receipt_number', { unique: false });
+                        outgoingStore.createIndex('global_receipt_code', 'global_receipt_code', { unique: false });
+                        outgoingStore.createIndex('sync_status', 'sync_status', { unique: false });
+                        outgoingStore.createIndex('created_at', 'created_at', { unique: false });
+                    }
+
+                    if (!db.objectStoreNames.contains(STORES.outgoingSyncQueue)) {
+                        const outgoingQueueStore = db.createObjectStore(STORES.outgoingSyncQueue, { keyPath: 'client_uuid' });
+                        outgoingQueueStore.createIndex('office_id', 'office_id', { unique: false });
+                        outgoingQueueStore.createIndex('created_at', 'created_at', { unique: false });
                     }
                 };
 
@@ -725,7 +760,442 @@
                 // العمل يستمر بصمت من IndexedDB
             }
             return null;
+        },
+
+        // ---------- إدارة الطرود الصادرة والسندات أوفلاين (Dual Sequential + Global Code) ----------
+
+        async saveOutgoingMeta(officeId, metaPatch = {}) {
+            await this.open();
+            const numericOfficeId = Number(officeId || metaPatch?.office?.id || 0);
+            if (!numericOfficeId) return null;
+
+            const existing = await this.tx(STORES.outgoingMeta, 'readonly', (s) => s.get(numericOfficeId));
+            const prevSeq = Number(existing?.last_receipt_number || 0);
+            const nextSeq = metaPatch.last_receipt_number !== undefined
+                ? Math.max(prevSeq, Number(metaPatch.last_receipt_number || 0))
+                : prevSeq;
+
+            const merged = {
+                office_id: numericOfficeId,
+                office: metaPatch.office ? plain(metaPatch.office) : (existing?.office || null),
+                destination_offices: Array.isArray(metaPatch.destination_offices)
+                    ? plain(metaPatch.destination_offices)
+                    : (existing?.destination_offices || []),
+                last_receipt_number: nextSeq,
+                updated_at: new Date().toISOString(),
+            };
+
+            await this.put(STORES.outgoingMeta, merged);
+            return merged;
+        },
+
+        async getOutgoingMeta(officeId) {
+            await this.open();
+            const numericOfficeId = Number(officeId || 0);
+            if (!numericOfficeId) return null;
+            return (await this.tx(STORES.outgoingMeta, 'readonly', (s) => s.get(numericOfficeId))) || null;
+        },
+
+        outgoingLocalKeyFor(parcel) {
+            if (parcel?.client_uuid) {
+                return String(parcel.client_uuid).toLowerCase();
+            }
+            return 'srv_' + String(parcel?.id || '');
+        },
+
+        async saveOutgoingBootstrap(officeId, payload = {}) {
+            await this.open();
+            const numericOfficeId = Number(officeId || payload?.office?.id || 0);
+            if (!numericOfficeId) return [];
+
+            const serverParcels = Array.isArray(payload.parcels) ? payload.parcels : [];
+            const replaceSynced = payload.replace_synced !== false;
+
+            const [existingParcels, queueItems] = await Promise.all([
+                this.getAll(STORES.outgoingParcels),
+                this.getAll(STORES.outgoingSyncQueue),
+            ]);
+
+            const pendingUuidSet = new Set(
+                queueItems
+                    .filter((q) => !numericOfficeId || Number(q.office_id) === numericOfficeId)
+                    .map((q) => String(q.client_uuid || '').toLowerCase())
+                    .filter(Boolean)
+            );
+
+            let maxSeq = Number(payload.last_receipt_number || 0);
+
+            const normalizedServer = serverParcels.map((p) => {
+                const clientUuid = p.client_uuid ? String(p.client_uuid).toLowerCase() : null;
+                const localKey = clientUuid || ('srv_' + String(p.id));
+                const seqNum = parseInt(String(p.receipt_number || '0'), 10);
+                if (Number.isFinite(seqNum) && seqNum > maxSeq) {
+                    maxSeq = seqNum;
+                }
+                return {
+                    ...plain(p),
+                    local_key: localKey,
+                    client_uuid: clientUuid,
+                    office_id: Number(p.office_id || numericOfficeId),
+                    sync_status: 'synced',
+                };
+            });
+
+            if (replaceSynced) {
+                const keysToDelete = [];
+                existingParcels.forEach((localItem) => {
+                    if (Number(localItem.office_id) !== numericOfficeId) return;
+                    const lu = localItem.client_uuid ? String(localItem.client_uuid).toLowerCase() : null;
+                    const isPending = localItem.sync_status === 'pending' && (!lu || pendingUuidSet.has(lu));
+                    if (!isPending) {
+                        keysToDelete.push(localItem.local_key);
+                    }
+                });
+                if (keysToDelete.length > 0) {
+                    await this.deleteMany(STORES.outgoingParcels, keysToDelete);
+                }
+            }
+
+            if (normalizedServer.length > 0) {
+                await this.putMany(STORES.outgoingParcels, normalizedServer);
+            }
+
+            await this.saveOutgoingMeta(numericOfficeId, {
+                office: payload.office,
+                destination_offices: payload.destination_offices,
+                last_receipt_number: maxSeq,
+            });
+
+            return this.getLocalOutgoingParcels(numericOfficeId);
+        },
+
+        async upsertLocalOutgoingParcel(officeId, serverParcel, serverLastSeq = null) {
+            await this.open();
+            if (!serverParcel) return null;
+            const numericOfficeId = Number(officeId || serverParcel.office_id || 0);
+            const clientUuid = serverParcel.client_uuid ? String(serverParcel.client_uuid).toLowerCase() : null;
+            const localKey = clientUuid || ('srv_' + String(serverParcel.id));
+
+            const record = {
+                ...plain(serverParcel),
+                local_key: localKey,
+                client_uuid: clientUuid,
+                office_id: numericOfficeId,
+                sync_status: 'synced',
+            };
+            await this.put(STORES.outgoingParcels, record);
+
+            if (clientUuid) {
+                await this.delete(STORES.outgoingSyncQueue, clientUuid).catch(() => {});
+            }
+
+            const seqNum = parseInt(String(serverParcel.receipt_number || '0'), 10) || 0;
+            await this.saveOutgoingMeta(numericOfficeId, {
+                last_receipt_number: Math.max(seqNum, Number(serverLastSeq || 0)),
+            });
+
+            return record;
+        },
+
+        async getLocalOutgoingParcels(officeId) {
+            await this.open();
+            const numericOfficeId = Number(officeId || 0);
+            const all = await this.getAll(STORES.outgoingParcels);
+            return all
+                .filter((p) => p && (!numericOfficeId || Number(p.office_id) === numericOfficeId))
+                .sort((a, b) => {
+                    const aPend = a.sync_status === 'pending';
+                    const bPend = b.sync_status === 'pending';
+                    if (aPend !== bPend) return aPend ? -1 : 1;
+                    const tA = new Date(a.created_at || 0).getTime() || 0;
+                    const tB = new Date(b.created_at || 0).getTime() || 0;
+                    if (tB !== tA) return tB - tA;
+                    return (parseInt(b.receipt_number || '0', 10) || 0) - (parseInt(a.receipt_number || '0', 10) || 0);
+                });
+        },
+
+        async findLocalOutgoingParcel(officeId, idOrUuidOrCode) {
+            await this.open();
+            const needle = String(idOrUuidOrCode || '').trim();
+            if (!needle) return null;
+            const lowerNeedle = needle.toLowerCase();
+            const cleanReceipt = normalizeDigitsAndScanCode(needle);
+            const numericOfficeId = Number(officeId || 0);
+            const all = await this.getAll(STORES.outgoingParcels);
+
+            for (let i = 0; i < all.length; i++) {
+                const p = all[i];
+                if (!p) continue;
+                if (numericOfficeId && Number(p.office_id) !== numericOfficeId) continue;
+
+                if (String(p.local_key || '').toLowerCase() === lowerNeedle) return p;
+                if (String(p.id || '').toLowerCase() === lowerNeedle) return p;
+                if (p.client_uuid && String(p.client_uuid).toLowerCase() === lowerNeedle) return p;
+                if (p.global_receipt_code && String(p.global_receipt_code).toLowerCase() === lowerNeedle) return p;
+                if (cleanReceipt && String(p.receipt_number || '') === cleanReceipt) return p;
+            }
+            return null;
+        },
+
+        async getOutgoingQueueCount(officeId = 0) {
+            await this.open();
+            const numericOfficeId = Number(officeId || 0);
+            const queue = await this.getAll(STORES.outgoingSyncQueue);
+            return queue.filter((q) => !numericOfficeId || Number(q.office_id) === numericOfficeId).length;
+        },
+
+        /**
+         * إنشاء طرد صادر محلياً 100% أوفلاين ضمن معاملة IndexedDB واحدة ذرّية
+         * لضمان عدم تكرار رقم السند التسلسلي المحلي حتى عند الضغط المتكرر أو تعدد التبويبات.
+         */
+        async createOfflineOutgoingParcel(officeId, formData = {}) {
+            await this.open();
+            const numericOfficeId = Number(officeId || 0);
+            const clientUuid = String(formData.client_uuid || generateClientUuid()).toLowerCase();
+            const nowIso = new Date().toISOString();
+
+            return new Promise((resolve, reject) => {
+                const tx = this.db.transaction(
+                    [STORES.outgoingMeta, STORES.outgoingParcels, STORES.outgoingSyncQueue],
+                    'readwrite'
+                );
+                const metaStore = tx.objectStore(STORES.outgoingMeta);
+                const parcelsStore = tx.objectStore(STORES.outgoingParcels);
+                const queueStore = tx.objectStore(STORES.outgoingSyncQueue);
+
+                let createdParcel = null;
+
+                const metaReq = metaStore.get(numericOfficeId);
+                metaReq.onsuccess = () => {
+                    const meta = metaReq.result || {
+                        office_id: numericOfficeId,
+                        office: null,
+                        destination_offices: [],
+                        last_receipt_number: 0,
+                    };
+
+                    const allReq = parcelsStore.getAll();
+                    allReq.onsuccess = () => {
+                        const existing = Array.isArray(allReq.result) ? allReq.result : [];
+                        let maxSeq = Number(meta.last_receipt_number || 0);
+
+                        for (let i = 0; i < existing.length; i++) {
+                            const item = existing[i];
+                            if (Number(item?.office_id) !== numericOfficeId) continue;
+                            const seq = parseInt(String(item?.receipt_number || '0'), 10);
+                            if (Number.isFinite(seq) && seq > maxSeq) {
+                                maxSeq = seq;
+                            }
+                        }
+
+                        const nextSeq = maxSeq + 1;
+                        const receiptNumber = String(nextSeq);
+                        const globalReceiptCode = `O${numericOfficeId}-${nextSeq}`;
+
+                        const destType = formData.destination_type === 'external' ? 'external' : 'office';
+                        const destOfficeId = destType === 'office' && formData.destination_office_id
+                            ? Number(formData.destination_office_id)
+                            : null;
+                        const extName = destType === 'external'
+                            ? String(formData.external_office_name || '').trim()
+                            : null;
+
+                        const destInfo = (destOfficeId && Array.isArray(meta.destination_offices))
+                            ? meta.destination_offices.find((d) => Number(d.id) === destOfficeId)
+                            : null;
+                        const destLabel = destType === 'office'
+                            ? String(formData.destination_label || destInfo?.label || 'فرع في النظام')
+                            : (extName || 'مكتب خارجي');
+
+                        const paymentType = formData.payment_type === 'deferred' ? 'deferred' : 'paid';
+                        const codAmount = Number(formData.cod_amount || 0);
+
+                        createdParcel = {
+                            id: clientUuid,
+                            local_key: clientUuid,
+                            client_uuid: clientUuid,
+                            office_id: numericOfficeId,
+                            shipment_id: null,
+                            shipment_number: null,
+                            destination_type: destType,
+                            destination_office_id: destOfficeId,
+                            external_office_name: extName,
+                            destination_label: destLabel,
+                            is_external: destType === 'external',
+                            delivery_location: destInfo?.delivery_location || destLabel,
+                            delivery_phone: destInfo?.delivery_phone || '',
+                            sender_name: String(formData.sender_name || '').trim(),
+                            sender_phone: String(formData.sender_phone || '').trim(),
+                            recipient_name: String(formData.recipient_name || '').trim(),
+                            recipient_phone: String(formData.recipient_phone || '').trim(),
+                            package_type: String(formData.package_type || 'طرد').trim() || 'طرد',
+                            receipt_number: receiptNumber,
+                            global_receipt_code: globalReceiptCode,
+                            offline_printed_number: null,
+                            cod_amount: Number.isFinite(codAmount) ? codAmount : 0,
+                            payment_type: paymentType,
+                            payment_label: paymentType === 'deferred' ? 'آجل' : 'محاسب',
+                            notes: String(formData.notes || '').trim(),
+                            status: 'pending',
+                            status_label: 'في الانتظار',
+                            badge_class: 'bg-amber-50 text-amber-800 border-amber-200',
+                            card_border_class: 'border-amber-300',
+                            linked_incoming_parcel_id: null,
+                            linked_status_value: null,
+                            linked_status_label: null,
+                            can_edit: false,
+                            dispatched_at: null,
+                            received_at: null,
+                            cancelled_at: null,
+                            created_at: nowIso,
+                            receipt_url: null,
+                            is_local_temp: true,
+                            sync_status: 'pending',
+                        };
+
+                        const queueEntry = {
+                            client_uuid: clientUuid,
+                            office_id: numericOfficeId,
+                            created_at: nowIso,
+                            payload: {
+                                client_uuid: clientUuid,
+                                receipt_number: nextSeq,
+                                destination_type: destType,
+                                destination_office_id: destOfficeId,
+                                external_office_name: extName,
+                                sender_name: createdParcel.sender_name,
+                                sender_phone: createdParcel.sender_phone,
+                                recipient_name: createdParcel.recipient_name,
+                                recipient_phone: createdParcel.recipient_phone,
+                                package_type: createdParcel.package_type,
+                                cod_amount: createdParcel.cod_amount,
+                                payment_type: paymentType,
+                                notes: createdParcel.notes,
+                            },
+                        };
+
+                        metaStore.put({
+                            ...plain(meta),
+                            office_id: numericOfficeId,
+                            last_receipt_number: nextSeq,
+                            updated_at: nowIso,
+                        });
+                        parcelsStore.put(plain(createdParcel));
+                        queueStore.put(plain(queueEntry));
+                    };
+                };
+
+                tx.oncomplete = () => {
+                    window.dispatchEvent(new CustomEvent('mursal-queue-updated'));
+                    resolve(createdParcel);
+                };
+                tx.onerror = () => reject(tx.error);
+                tx.onabort = () => reject(tx.error);
+            });
+        },
+
+        _isFlushingOutgoing: false,
+
+        async flushOutgoingQueue(onSessionExpired) {
+            await this.open();
+            if (this._isFlushingOutgoing || !navigator.onLine) {
+                return { ok: false, skipped: true };
+            }
+
+            const queue = (await this.getAll(STORES.outgoingSyncQueue))
+                .sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+
+            if (!queue.length) {
+                return { ok: true, synced: 0, results: [] };
+            }
+
+            this._isFlushingOutgoing = true;
+            try {
+                const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+                const res = await fetch('/office/outgoing-parcels/sync', {
+                    method: 'POST',
+                    cache: 'no-store',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRF-TOKEN': token || '',
+                    },
+                    body: JSON.stringify({
+                        parcels: queue.map((q) => q.payload),
+                    }),
+                });
+
+                if (res.status === 401 || res.status === 419) {
+                    if (typeof onSessionExpired === 'function') onSessionExpired();
+                    return { ok: false, authExpired: true };
+                }
+
+                if (!res.ok) {
+                    return { ok: false, status: res.status };
+                }
+
+                const data = await res.json().catch(() => null);
+                if (!data || !data.ok) {
+                    return { ok: false, status: res.status };
+                }
+
+                const results = Array.isArray(data.results) ? data.results : [];
+                const collisions = [];
+                let syncedOfficeId = Number(queue[0]?.office_id || 0);
+
+                for (const item of results) {
+                    const uuid = item.client_uuid ? String(item.client_uuid).toLowerCase() : null;
+                    if (item.status === 'synced' && item.parcel) {
+                        const sp = item.parcel;
+                        const officeId = Number(sp.office_id || syncedOfficeId || 0);
+                        syncedOfficeId = officeId || syncedOfficeId;
+
+                        await this.upsertLocalOutgoingParcel(officeId, sp, data.last_receipt_number);
+
+                        if (sp.offline_printed_number !== null && sp.offline_printed_number !== undefined) {
+                            collisions.push({
+                                from: sp.offline_printed_number,
+                                to: sp.receipt_number,
+                                global_receipt_code: sp.global_receipt_code,
+                            });
+                        }
+                    } else if (item.status === 'error' && uuid) {
+                        console.warn('Outgoing parcel sync item error:', uuid, item.message);
+                    }
+                }
+
+                if (syncedOfficeId > 0 && data.last_receipt_number !== undefined) {
+                    await this.saveOutgoingMeta(syncedOfficeId, {
+                        last_receipt_number: Number(data.last_receipt_number || 0),
+                    });
+                }
+
+                window.dispatchEvent(new CustomEvent('outgoing-parcels-synced', {
+                    detail: { ...data, collisions },
+                }));
+                window.dispatchEvent(new CustomEvent('mursal-queue-updated'));
+                return { ...data, collisions };
+            } catch (err) {
+                console.warn('MursalDB.flushOutgoingQueue paused:', err);
+                return { ok: false, error: err };
+            } finally {
+                this._isFlushingOutgoing = false;
+            }
         }
+    };
+
+    const MursalOutgoingStore = {
+        saveBootstrap: (officeId, payload) => MursalDB.saveOutgoingBootstrap(officeId, payload),
+        saveMeta: (officeId, metaPatch) => MursalDB.saveOutgoingMeta(officeId, metaPatch),
+        getMeta: (officeId) => MursalDB.getOutgoingMeta(officeId),
+        getLocalParcels: (officeId) => MursalDB.getLocalOutgoingParcels(officeId),
+        findLocalParcel: (officeId, idOrUuidOrCode) => MursalDB.findLocalOutgoingParcel(officeId, idOrUuidOrCode),
+        createOfflineParcel: (officeId, formData) => MursalDB.createOfflineOutgoingParcel(officeId, formData),
+        upsertLocalParcel: (officeId, serverParcel, serverLastSeq) => MursalDB.upsertLocalOutgoingParcel(officeId, serverParcel, serverLastSeq),
+        getQueueCount: (officeId) => MursalDB.getOutgoingQueueCount(officeId),
+        flushQueue: (onSessionExpired) => MursalDB.flushOutgoingQueue(onSessionExpired),
+        generateClientUuid,
     };
 
     const MursalShipmentStore = {
@@ -1543,9 +2013,12 @@
                 if (this.isSyncing) return;
                 this.isSyncing = true;
                 try {
-                    // مزامنة الطابور وتحديث العداد في أي صفحة
+                    // مزامنة الطابور وتحديث العداد في أي صفحة (الصادر أولاً قبل الشحنات)
                     if (window.MursalSync && window.MursalDB) {
                         await window.MursalSync.process(() => this.handleSessionExpired());
+                        if (typeof window.MursalDB.flushOutgoingQueue === 'function') {
+                            await window.MursalDB.flushOutgoingQueue(() => this.handleSessionExpired());
+                        }
                         await window.MursalDB.flushShipmentQueue(() => this.handleSessionExpired());
                         this.syncQueue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
                     }
@@ -1626,6 +2099,7 @@
     window.MursalDB = MursalDB;
     window.MursalSync = MursalSync;
     window.MursalShipmentStore = MursalShipmentStore;
+    window.MursalOutgoingStore = MursalOutgoingStore;
     window.MURSAL_STORES = STORES;
     window.officeShell = officeShell;
     window.requireOnlineAction = requireOnlineAction;

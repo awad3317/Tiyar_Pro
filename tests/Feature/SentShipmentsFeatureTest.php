@@ -357,11 +357,12 @@ class SentShipmentsFeatureTest extends TestCase
             ->assertDontSee('الختم الرسمي')
             ->assertSee('size: A4 portrait;', false);
 
-        // 3. صفحة تفاصيل الشحنة تفعّل الطباعة المباشرة (window.print) وتعرض زر «إخراج من الشحنة» للطرود غير المستلمة
+        // 3. صفحة تفاصيل الشحنة تفعّل الطباعة المباشرة (مع جسر Android المدمج window.TiyarApp.printPage + fallback window.print) وتعرض زر «إخراج من الشحنة» للطرود غير المستلمة
         $this->actingAs($this->officeA, 'office')
             ->get(route('office.shipments.sent.show', $shipment))
             ->assertOk()
-            ->assertSee('onclick="window.print()"', false)
+            ->assertSee('window.TiyarApp.printPage()', false)
+            ->assertSee('window.print()', false)
             ->assertSee('إخراج من الشحنة')
             ->assertSee('توقيع السائق / المستلم');
 

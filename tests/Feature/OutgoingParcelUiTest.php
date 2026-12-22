@@ -956,7 +956,7 @@ class OutgoingParcelUiTest extends TestCase
         $receiptUrl = route('office.outgoing-parcels.receipt', $parcel);
         $this->assertStringContainsString('data-card-action="print-receipt"', $indexHtml);
         $this->assertStringContainsString('data-receipt-url="' . $receiptUrl . '"', $indexHtml);
-        $this->assertStringContainsString('printReceipt(url)', $indexHtml);
+        $this->assertStringContainsString('printReceipt(url,', $indexHtml);
 
         // 2. صفحة السند تدعم التحجيم التناسبي للجوال + طباعة 1/1 بدون صفحة فارغة + معامل auto_print=1
         $receiptRes = $this->actingAs($this->senderOffice, 'office')

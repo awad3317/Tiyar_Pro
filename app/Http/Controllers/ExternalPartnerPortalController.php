@@ -365,7 +365,14 @@ class ExternalPartnerPortalController extends Controller
                 $packageType = trim((string) ($item['package_type'] ?? ''));
                 $parcelNotes = trim((string) ($item['notes'] ?? ''));
 
-                OutgoingParcel::create([
+                $parcelUuid = (string) \Illuminate\Support\Str::uuid();
+                $globalCode = mb_substr(
+                    'EXT-' . $lockedLink->id . '-' . $finalReceipt . '-' . strtoupper(substr($parcelUuid, 0, 8)),
+                    0,
+                    64
+                );
+
+                $externalParcel = new OutgoingParcel([
                     'office_id'                => null,
                     'external_partner_link_id' => $lockedLink->id,
                     'shipment_id'              => $createdShipment->id,
@@ -377,12 +384,15 @@ class ExternalPartnerPortalController extends Controller
                     'recipient_phone'          => $item['recipient_phone'],
                     'package_type'             => $packageType !== '' ? $packageType : 'طرد',
                     'receipt_number'           => $finalReceipt,
+                    'global_receipt_code'      => $globalCode,
                     'cod_amount'               => round((float) ($item['cod_amount'] ?? 0), 2),
                     'payment_type'             => $item['payment_type'],
                     'notes'                    => $parcelNotes !== '' ? $parcelNotes : null,
                     'status'                   => OutgoingParcelStatus::IN_TRANSIT,
                     'dispatched_at'            => $now,
                 ]);
+                $externalParcel->id = $parcelUuid;
+                $externalParcel->save();
             }
 
             $lockedLink->update([

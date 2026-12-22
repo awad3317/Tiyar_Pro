@@ -41,6 +41,8 @@
     // بيانات الطرد الصادر والسند
     $parcelUuid = (string) ($parcel?->id ?? '');
     $receiptNumber = (string) ($receipt_number ?? request('receipt_number', $parcel?->receipt_number ?? '0000'));
+    $globalReceiptCode = (string) ($parcel?->global_receipt_code ?: ($parcel?->office_id ? "O{$parcel->office_id}-{$receiptNumber}" : $receiptNumber));
+    $offlinePrintedNumber = $parcel?->offline_printed_number ?? null;
     $createdTime = $parcel?->created_at ?? now();
     $dateStr = $date ?? request('date', $createdTime->format('Y/m/d'));
     $timeStr = $time ?? request('time', $createdTime->format('H:i'));
@@ -266,7 +268,7 @@
         }
     }
 
-    $barcodeSvg = renderCode128Svg($receiptNumber, 24, 1.15);
+    $barcodeSvg = renderCode128Svg($globalReceiptCode, 24, 1.15);
 @endphp
 <!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -820,7 +822,7 @@
                                         </span>
 
                                         <div class="barcode-wrapper overflow-hidden flex items-center justify-end min-w-0"
-                                            title="باركود رقم السند">
+                                            title="باركود الرمز العالمي للسند">
                                             {!! $barcodeSvg !!}
                                         </div>
                                     </div>
@@ -933,7 +935,7 @@
                                 @if ($parcelUuid)
                                     <div
                                         class="qr-box shrink-0 flex flex-col items-center justify-center p-1.5 border border-slate-300 rounded-lg bg-white">
-                                        <div class="qr-wrapper" data-uuid="{{ $parcelUuid }}"></div>
+                                        <div class="qr-wrapper" data-uuid="{{ $globalReceiptCode ?: $parcelUuid }}"></div>
                                         <span class="text-[8.5px] font-mono text-slate-500 mt-1 leading-none">مسح سريع</span>
                                     </div>
                                 @endif
@@ -954,6 +956,7 @@
                                 <div
                                     class="editable-field text-left text-[11px] font-bold text-slate-400 whitespace-nowrap">
                                     {{ $footerText }}
+                                    <span class="block text-[9px] font-mono dir-ltr text-slate-400/90">المرجع: {{ $globalReceiptCode }}</span>
                                 </div>
                             </div>
                         </div>

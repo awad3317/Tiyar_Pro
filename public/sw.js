@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mursal-pwa-v49';
+const CACHE_NAME = 'mursal-pwa-v50';
 
 const GOOGLE_FONTS_CSS = 'https://fonts.googleapis.com/css2?family=Almarai:wght@400;700;800&family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&display=swap';
 
@@ -13,7 +13,8 @@ const ASSETS_TO_CACHE = [
     '/icons/icon-192.png',
     '/icons/icon-512.png',
     '/js/tailwind.js',
-    '/js/mursal-core.js?v=25',
+    '/js/mursal-core.js?v=26',
+    '/js/outgoing-receipt-print.js?v=1',
     '/js/tiyar-local-sms.js?v=5',
     '/js/shipment-manifest-print.js?v=25',
     '/js/html-to-image.min.js?v=27',
@@ -28,6 +29,7 @@ const ASSETS_TO_CACHE = [
 // الصفحات التي تعتمد كلياً على IndexedDB (MursalDB) + مزامنة خلفية: نقدم الـ App Shell من الكاش فوراً (<5ms) ونحدّثه بالخلفية
 const SWR_OFFLINE_FIRST_TABS = new Set([
     '/office/parcels',
+    '/office/outgoing-parcels',
     '/office/transit-parcels',
     '/office/shipments/sent',
     '/office/favorite-customers',

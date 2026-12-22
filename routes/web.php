@@ -152,6 +152,8 @@ Route::prefix('office')->name('office.')->group(function () {
             ->name('outgoing-parcels.')
             ->group(function () {
                 Route::get('/', [OutgoingParcelController::class, 'index'])->name('index');
+                Route::get('/bootstrap', [OutgoingParcelController::class, 'bootstrap'])->name('bootstrap');
+                Route::post('/sync', [OutgoingParcelController::class, 'sync'])->name('sync');
                 Route::post('/', [OutgoingParcelController::class, 'store'])->name('store');
                 Route::put('/{outgoingParcel}', [OutgoingParcelController::class, 'update'])->name('update');
                 Route::post('/{outgoingParcel}/dispatch', [OutgoingParcelController::class, 'dispatch'])->name('dispatch');

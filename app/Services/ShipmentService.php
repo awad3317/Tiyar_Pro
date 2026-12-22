@@ -516,7 +516,13 @@ class ShipmentService
             $parcel = (clone $query)->where('id', $code)->first();
         } else {
             $cleanReceipt = ltrim($code, '#');
-            $parcel = (clone $query)->where('receipt_number', $cleanReceipt)->latest('created_at')->first();
+            $parcel = (clone $query)
+                ->where(function ($sub) use ($cleanReceipt) {
+                    $sub->where('receipt_number', $cleanReceipt)
+                        ->orWhere('global_receipt_code', $cleanReceipt);
+                })
+                ->latest('created_at')
+                ->first();
         }
 
         if (! $parcel) {
@@ -561,7 +567,10 @@ class ShipmentService
             $cleanReceipt = ltrim($code, '#');
             $parcel = (clone $query)
                 ->where('destination_office_id', $receivingOffice->id)
-                ->where('receipt_number', $cleanReceipt)
+                ->where(function ($sub) use ($cleanReceipt) {
+                    $sub->where('receipt_number', $cleanReceipt)
+                        ->orWhere('global_receipt_code', $cleanReceipt);
+                })
                 ->first();
         }
 

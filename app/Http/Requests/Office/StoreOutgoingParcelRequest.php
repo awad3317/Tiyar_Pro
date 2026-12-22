@@ -44,7 +44,15 @@ class StoreOutgoingParcelRequest extends FormRequest
         $cod = $this->input('cod_amount');
         $normalizedCod = $normalizeDigits($cod !== null ? (string) $cod : null);
 
+        $rawUuid = trim((string) ($this->input('client_uuid') ?? ''));
+        $rawReceipt = $this->input('receipt_number');
+        $normalizedReceipt = $rawReceipt !== null
+            ? ltrim((string) $normalizeDigits((string) $rawReceipt), '#')
+            : null;
+
         $this->merge([
+            'client_uuid'     => $rawUuid !== '' ? strtolower($rawUuid) : null,
+            'receipt_number'  => ($normalizedReceipt !== null && $normalizedReceipt !== '') ? $normalizedReceipt : null,
             'sender_phone'    => $normalizePhone((string) $this->input('sender_phone', '')),
             'recipient_phone' => $normalizePhone((string) $this->input('recipient_phone', '')),
             'cod_amount'      => ($normalizedCod !== null && $normalizedCod !== '') ? $normalizedCod : null,
@@ -59,6 +67,8 @@ class StoreOutgoingParcelRequest extends FormRequest
         $currentOfficeId = (int) $this->user('office')?->id;
 
         return [
+            'client_uuid'           => ['nullable', 'uuid'],
+            'receipt_number'        => ['nullable', 'integer', 'min:1'],
             'destination_type'      => ['required', Rule::in(['office', 'external'])],
             'destination_office_id' => [
                 'required_if:destination_type,office',
