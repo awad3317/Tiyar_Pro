@@ -109,23 +109,34 @@
         return `<svg xmlns="http://www.w3.org/2000/svg" class="barcode-svg" width="${totalWidth}" height="${height}" viewBox="0 0 ${totalWidth} ${height}" preserveAspectRatio="xMidYMid meet">${rects}</svg>`;
     }
 
-    function buildThermalCss(primaryHex, secondaryHex) {
+    function buildThermalCss(primaryHex, secondaryHex, options = {}) {
+        const rootSelector = options.rootSelector || '';
+        const includePageRule = options.includePageRule !== false;
+        const scope = (sel) => {
+            if (!rootSelector) return sel;
+            return sel.split(',').map((part) => `${rootSelector} ${part.trim()}`).join(', ');
+        };
+        const boxResetSelector = rootSelector
+            ? `${rootSelector}, ${rootSelector} *, ${rootSelector} *::before, ${rootSelector} *::after`
+            : '*, *::before, *::after';
+        const baseContainerSelector = rootSelector || 'html, body';
+
         return `
-            * {
-                box-sizing: border-box;
+            ${includePageRule ? '@page { size: 80mm auto; margin: 0; }' : ''}
+            ${boxResetSelector} {
+                box-sizing: border-box !important;
                 -webkit-print-color-adjust: exact !important;
                 print-color-adjust: exact !important;
                 color-adjust: exact !important;
             }
-            @page {
-                size: 80mm auto;
-                margin: 2mm;
-            }
-            html, body {
+            ${baseContainerSelector} {
+                width: 100% !important;
+                max-width: 100% !important;
                 height: auto !important;
                 min-height: 0 !important;
                 margin: 0 !important;
                 padding: 0 !important;
+                overflow-x: hidden !important;
                 background: #ffffff !important;
                 color: #000000 !important;
                 color-scheme: light !important;
@@ -133,191 +144,265 @@
                 direction: rtl;
                 line-height: 1.35;
             }
-            .dir-ltr { direction: ltr !important; unicode-bidi: isolate; }
-            .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-            .receipt-sheet {
-                width: 76mm;
-                max-width: 76mm;
+            ${scope('.dir-ltr')} { direction: ltr !important; unicode-bidi: isolate; }
+            ${scope('.font-mono')} { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+            ${scope('.receipt-sheet')} {
+                width: 100%;
+                max-width: 72mm;
                 margin: 0 auto;
-                padding: 3mm 2.8mm;
+                padding: 3mm;
                 border: 1.5px solid #000000;
-                border-radius: 6px;
+                border-radius: 5px;
                 background: #ffffff;
                 color: #000000;
+                overflow: hidden;
+                direction: rtl;
             }
-            .rc-center { text-align: center; }
-            .rc-right { text-align: right; }
-            .rc-left { text-align: left; }
-            .rc-logo {
-                width: 42px;
-                height: 42px;
+            ${scope('.rc-center')} { text-align: center; }
+            ${scope('.rc-right')} { text-align: right; }
+            ${scope('.rc-left')} { text-align: left; }
+            ${scope('.rc-logo')} {
+                width: 40px;
+                max-width: 100%;
+                height: 40px;
                 object-fit: contain;
                 margin: 0 auto 3px auto;
                 display: block;
             }
-            .rc-office-name {
+            ${scope('.rc-office-name')} {
                 margin: 0;
-                font-size: 16px;
+                font-size: 15px;
                 font-weight: 800;
                 color: ${primaryHex};
                 line-height: 1.25;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-tagline {
+            ${scope('.rc-tagline')} {
                 margin: 1px 0 0 0;
-                font-size: 10px;
+                font-size: 9.5px;
                 font-weight: 700;
                 color: #334155;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-phones {
+            ${scope('.rc-phones')} {
+                width: 100%;
+                max-width: 100%;
+                min-width: 0;
                 margin-top: 4px;
                 padding-top: 3px;
                 border-top: 1px dashed #94a3b8;
-                font-size: 9.5px;
+                font-size: 9px;
                 font-weight: 700;
                 color: #0f172a;
                 display: flex;
                 flex-wrap: wrap;
                 justify-content: center;
-                gap: 2px 8px;
+                gap: 2px 6px;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-address {
+            ${scope('.rc-phones > span')} {
+                min-width: 0;
+                max-width: 100%;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
+            }
+            ${scope('.rc-address')} {
+                width: 100%;
+                max-width: 100%;
                 margin: 2px 0 0 0;
                 font-size: 9.5px;
                 font-weight: 700;
                 color: #1e293b;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-title-box {
-                margin: 6px auto 5px auto;
-                border: 1.8px solid ${primaryHex};
-                border-radius: 6px;
+            ${scope('.rc-title-box')} {
+                max-width: 100%;
+                margin: 5px auto 4px auto;
+                border: 1.6px solid ${primaryHex};
+                border-radius: 5px;
                 padding: 3px 10px;
                 display: inline-block;
                 background: #ffffff;
             }
-            .rc-title {
-                font-size: 13px;
+            ${scope('.rc-title')} {
+                font-size: 12.5px;
                 font-weight: 800;
                 color: ${primaryHex};
                 line-height: 1.2;
             }
-            .rc-copy {
-                font-size: 9.5px;
+            ${scope('.rc-copy')} {
+                font-size: 9px;
                 font-weight: 700;
                 color: #475569;
                 margin-top: 1px;
             }
-            .rc-seq-row {
+            ${scope('.rc-seq-row')} {
+                width: 100%;
+                max-width: 100%;
+                min-width: 0;
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                gap: 6px;
+                gap: 4px;
+                flex-wrap: wrap;
                 padding: 4px 6px;
                 margin: 4px 0 3px 0;
-                border-radius: 5px;
+                border-radius: 4px;
                 border: 1.5px solid #000000;
                 background: #f8fafc;
             }
-            .rc-seq-badge {
+            ${scope('.rc-seq-label')} {
+                min-width: 0;
+                font-size: 10px;
+                font-weight: 700;
+                color: #334155;
+            }
+            ${scope('.rc-seq-badge')} {
+                min-width: 0;
+                flex-shrink: 0;
                 font-size: 16px;
                 font-weight: 900;
                 color: #000000;
                 line-height: 1.1;
                 white-space: nowrap;
             }
-            .rc-seq-label {
-                font-size: 9.5px;
-                font-weight: 700;
-                color: #334155;
-            }
-            .rc-meta-row {
+            ${scope('.rc-meta-row')} {
+                width: 100%;
+                max-width: 100%;
+                min-width: 0;
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
+                gap: 4px;
+                flex-wrap: wrap;
                 font-size: 9.5px;
                 font-weight: 700;
                 color: #1e293b;
                 padding-bottom: 4px;
                 border-bottom: 1.5px solid #000000;
             }
-            .rc-barcode-wrap {
+            ${scope('.rc-barcode-wrap')} {
+                width: 100%;
+                max-width: 100%;
+                overflow: hidden;
                 text-align: center;
                 padding: 5px 0 4px 0;
                 border-bottom: 1px dashed #64748b;
             }
-            .rc-barcode-wrap svg.barcode-svg {
-                max-width: 100%;
-                height: 30px;
+            ${scope('.rc-barcode-wrap svg.barcode-svg')} {
+                width: 100%;
+                max-width: 66mm;
+                height: auto;
                 display: block;
                 margin: 0 auto;
             }
-            .rc-barcode-code {
+            ${scope('.rc-barcode-code')} {
                 font-size: 9px;
                 font-weight: 700;
                 color: #334155;
                 margin-top: 2px;
                 letter-spacing: 0.4px;
+                word-break: break-all;
             }
-            table.rc-table {
+            ${scope('table.rc-table')} {
                 width: 100%;
+                max-width: 100%;
+                table-layout: fixed;
                 border-collapse: collapse;
                 margin-top: 3px;
                 font-size: 11px;
             }
-            table.rc-table tr {
+            ${scope('table.rc-table tr')} {
                 border-bottom: 1px dashed #cbd5e1;
             }
-            table.rc-table tr:last-child {
+            ${scope('table.rc-table tr:last-child')} {
                 border-bottom: none;
             }
-            table.rc-table td {
-                padding: 4px 1px;
+            ${scope('table.rc-table td')} {
+                width: 100%;
+                padding: 4px 0;
                 vertical-align: top;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-lbl {
-                font-size: 9.5px;
+            ${scope('.rc-lbl')} {
+                font-size: 9px;
                 font-weight: 700;
                 color: #475569;
                 display: block;
             }
-            .rc-val {
-                font-size: 11.5px;
+            ${scope('.rc-val')} {
+                font-size: 11px;
                 font-weight: 800;
                 color: #000000;
+                white-space: normal;
                 word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-amount-box {
-                margin: 4px 0;
+            ${scope('.rc-amount-box')} {
+                width: 100%;
+                max-width: 100%;
+                min-width: 0;
+                margin: 3px 0;
                 padding: 4px 6px;
                 border: 1.4px solid ${primaryHex};
-                border-radius: 5px;
+                border-radius: 4px;
                 background: #f8fafc;
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                font-size: 11.5px;
+                gap: 4px;
+                flex-wrap: wrap;
+                font-size: 10.5px;
                 font-weight: 800;
             }
-            .rc-phone-pill {
+            ${scope('.rc-amount-box > span')} {
+                min-width: 0;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
+            }
+            ${scope('.rc-phone-pill')} {
                 display: inline-block;
+                max-width: 100%;
                 margin-top: 2px;
                 padding: 1px 6px;
                 border: 1px solid #334155;
                 border-radius: 4px;
-                font-size: 10.5px;
+                font-size: 10px;
                 font-weight: 800;
                 color: #000000;
                 background: #f8fafc;
                 direction: ltr;
+                unicode-bidi: isolate;
+                word-break: break-all;
             }
-            .rc-delivery-box {
+            ${scope('.rc-delivery-box')} {
+                width: 100%;
+                max-width: 100%;
                 margin-top: 4px;
                 padding: 4px 6px;
                 border: 1px solid #94a3b8;
-                border-radius: 5px;
+                border-radius: 4px;
                 background: #f8fafc;
-                font-size: 10.5px;
+                font-size: 10px;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-offline-note {
+            ${scope('.rc-offline-note')} {
+                width: 100%;
+                max-width: 100%;
                 margin-top: 4px;
                 padding: 3px 5px;
                 border: 1px dashed ${secondaryHex};
@@ -326,21 +411,37 @@
                 font-weight: 700;
                 color: #0f172a;
                 text-align: center;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-terms {
+            ${scope('.rc-terms')} {
+                width: 100%;
+                max-width: 100%;
+                min-width: 0;
                 margin: 5px 0 0 0;
                 padding: 4px 0 0 0;
                 border-top: 1.5px solid ${primaryHex};
                 list-style: none;
-                font-size: 8.8px;
+                font-size: 8.5px;
                 font-weight: 700;
                 color: #334155;
                 line-height: 1.4;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-terms li {
-                margin-bottom: 1px;
+            ${scope('.rc-terms li')} {
+                width: 100%;
+                max-width: 100%;
+                margin-bottom: 1.5px;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-footer {
+            ${scope('.rc-footer')} {
+                width: 100%;
+                max-width: 100%;
                 margin-top: 5px;
                 padding-top: 4px;
                 border-top: 1px dashed #94a3b8;
@@ -348,17 +449,24 @@
                 font-weight: 700;
                 color: #1e293b;
                 text-align: center;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
-            .rc-footer-ref {
+            ${scope('.rc-footer-ref')} {
                 margin-top: 2px;
                 font-size: 8.5px;
                 color: #64748b;
+                word-break: break-all;
             }
-            .rc-slogan {
+            ${scope('.rc-slogan')} {
                 font-size: 9.5px;
                 font-weight: 800;
                 color: ${primaryHex};
                 margin: 2px 0;
+                white-space: normal;
+                word-break: break-word;
+                overflow-wrap: anywhere;
             }
         `;
     }
@@ -539,12 +647,15 @@
 
     function buildHtml(parcel, officeInfo = {}, options = {}) {
         const built = buildReceiptSectionHtml(parcel, officeInfo, options);
-        const css = buildThermalCss(built.primaryHex, built.secondaryHex);
+        const css = buildThermalCss(built.primaryHex, built.secondaryHex, {
+            includePageRule: true,
+        });
 
         return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>سند إرسال #${esc(built.receiptNumber)} - ${esc(built.officeName)}</title>
     <style>${css}</style>
 </head>
@@ -560,20 +671,25 @@
         const prevStyle = document.getElementById('mursal-native-print-style');
         if (prevStyle) prevStyle.remove();
 
-        const scopedCss = buildThermalCss(built.primaryHex, built.secondaryHex)
-            .replace(/html,\s*body\s*\{/g, '#mursal-native-print-root {');
+        const scopedCss = buildThermalCss(built.primaryHex, built.secondaryHex, {
+            rootSelector: '#mursal-native-print-root',
+            includePageRule: false,
+        });
 
         const styleEl = document.createElement('style');
         styleEl.id = 'mursal-native-print-style';
         styleEl.textContent = `
+            @page { size: 80mm auto; margin: 0; }
             #mursal-native-print-root { display: none; }
             @media print {
-                @page { size: 80mm auto; margin: 2mm; }
                 html, body {
+                    width: 100% !important;
+                    max-width: 100% !important;
                     height: auto !important;
                     min-height: 0 !important;
                     margin: 0 !important;
                     padding: 0 !important;
+                    overflow-x: hidden !important;
                     background: #ffffff !important;
                     color: #000000 !important;
                     color-scheme: light !important;
@@ -583,9 +699,6 @@
                 body > *:not(#mursal-native-print-root) { display: none !important; }
                 #mursal-native-print-root {
                     display: block !important;
-                    width: 100% !important;
-                    background: #ffffff !important;
-                    color: #000000 !important;
                 }
                 ${scopedCss}
             }
