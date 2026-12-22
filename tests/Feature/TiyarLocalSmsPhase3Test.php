@@ -145,6 +145,9 @@ class TiyarLocalSmsPhase3Test extends TestCase
 
         $parcelsLocalRes->assertSee('js/tiyar-local-sms.js?v=5', false)
             ->assertSee('js/mursal-core.js?v=25', false)
+            ->assertSee('hasNativeAppUpdater', false)
+            ->assertSee('window.TiyarApp?.checkForUpdate?.()', false)
+            ->assertSee('تحديث التطبيق')
             ->assertDontSee('ربط تقارير التسليم (Webhook)');
 
         // 2) صفحة إعدادات الواتساب لمكتب httpSMS: السكربت محمّل والبطاقة مخفية (enabled: false + display: none)
@@ -167,7 +170,7 @@ class TiyarLocalSmsPhase3Test extends TestCase
             ->assertSee('ربط تقارير التسليم (Webhook)');
     }
 
-    public function test_service_worker_and_js_module_contain_v48_and_native_bridge_support(): void
+    public function test_service_worker_and_js_module_contain_v49_and_native_bridge_support(): void
     {
         $swPath = public_path('sw.js');
         $jsPath = public_path('js/tiyar-local-sms.js');
@@ -178,7 +181,7 @@ class TiyarLocalSmsPhase3Test extends TestCase
         $this->assertFileExists($printJsPath);
 
         $swContent = file_get_contents($swPath);
-        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v48';", $swContent);
+        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v49';", $swContent);
         $this->assertStringContainsString("'/js/mursal-core.js?v=25'", $swContent);
         $this->assertStringContainsString("'/js/tiyar-local-sms.js?v=5'", $swContent);
         $this->assertStringContainsString("'/js/shipment-manifest-print.js?v=25'", $swContent);

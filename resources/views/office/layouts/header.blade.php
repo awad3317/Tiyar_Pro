@@ -65,7 +65,8 @@
              x-data="{
                  menuOpen: false,
                  canInstallPwa: window.MursalDesktopPWA ? window.MursalDesktopPWA.canInstall() : false,
-                 hasNativeSmsSettings: Boolean(window.TiyarApp && typeof window.TiyarApp.openSmsSettings === 'function')
+                 hasNativeSmsSettings: Boolean(window.TiyarApp && typeof window.TiyarApp.openSmsSettings === 'function'),
+                 hasNativeAppUpdater: Boolean(window.TiyarApp && typeof window.TiyarApp.checkForUpdate === 'function')
              }"
              @mursal-pwa-state.window="canInstallPwa = Boolean($event.detail?.canInstall)">
             <button type="button" @click="menuOpen = !menuOpen"
@@ -124,6 +125,21 @@
                     </div>
                     <div>
                         <p class="text-xs font-extrabold text-slate-700">إعدادات بوابة SMS</p>
+                    </div>
+                </button>
+
+                <!-- زر تحديث التطبيق (يظهر فقط داخل تطبيق أندرويد المدمج عند توفر checkForUpdate) -->
+                <button type="button"
+                        x-show="hasNativeAppUpdater"
+                        x-cloak
+                        style="display: none;"
+                        @click="menuOpen = false; window.TiyarApp?.checkForUpdate?.()"
+                        class="w-full text-right flex items-center gap-3 px-4 py-3 hover:bg-emerald-50/70 border-t border-slate-100 transition-colors group/item">
+                    <div class="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center group-hover/item:bg-emerald-100 transition-colors">
+                        <span class="material-symbols-outlined text-base">system_update</span>
+                    </div>
+                    <div>
+                        <p class="text-xs font-extrabold text-slate-700">تحديث التطبيق</p>
                     </div>
                 </button>
 
