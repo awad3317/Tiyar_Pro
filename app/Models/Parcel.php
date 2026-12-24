@@ -8,17 +8,20 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Storage;
 
 class Parcel extends Model
 {
     use HasUuids;
 
     protected $fillable = [
+        'client_uuid',
         'office_id',
         'manifest_id',
         'recipient_name',
         'recipient_phone',
         'package_type',
+        'photo_path',
         'receipt_number',
         'slot_number',
         'cod_amount',
@@ -34,6 +37,10 @@ class Parcel extends Model
         'whatsapp_status',
         'whatsapp_scheduled_at',
         'whatsapp_sent_at',
+    ];
+
+    protected $appends = [
+        'photo_url',
     ];
 
     protected function casts(): array
@@ -58,6 +65,16 @@ class Parcel extends Model
                 }
             }
         });
+    }
+
+    public function getPhotoUrlAttribute(): ?string
+    {
+        $path = trim((string) ($this->photo_path ?? ''));
+        if ($path === '') {
+            return null;
+        }
+
+        return Storage::disk('public')->url($path);
     }
 
     public function office(): BelongsTo

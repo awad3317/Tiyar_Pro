@@ -32,6 +32,10 @@ class WhatsAppQueueScheduler
     private const BREAK_MIN = 480;
     private const BREAK_MAX = 900;
 
+    // تأخير إضافي عشوائي عند وجود صورة مرفقة بالطرد لمحاكاة رفع الصورة بشرياً (ثوانٍ)
+    private const PHOTO_EXTRA_DELAY_MIN = 10;
+    private const PHOTO_EXTRA_DELAY_MAX = 15;
+
     // إيقاع متوازن وآمن للحملات الجماعية (نحو 5 ساعات لـ 200 رقم: فاصل 55-95 ثانية + استراحة 5-9 دقائق كل 20 رسالة)
     private const CAMPAIGN_GAP_MIN = 55;
     private const CAMPAIGN_GAP_MAX = 95;
@@ -92,9 +96,10 @@ class WhatsAppQueueScheduler
         }
 
         $officeId = (int) $office->id;
+        $hasPhoto = trim((string) ($parcel->photo_path ?? '')) !== '';
 
-        $assign = function () use ($parcel, $officeId): Carbon {
-            $scheduledAt = $this->nextSlotForOffice($officeId, (string) $parcel->id);
+        $assign = function () use ($parcel, $officeId, $hasPhoto): Carbon {
+            $scheduledAt = $this->nextSlotForOffice($officeId, (string) $parcel->id, $hasPhoto);
 
             $parcel->forceFill([
                 'whatsapp_status'       => 'pending',
@@ -190,6 +195,10 @@ class WhatsAppQueueScheduler
                     if ($queuedCount > 0 && $queuedCount % self::BREAK_EVERY === 0) {
                         $slot->addSeconds(random_int(self::BREAK_MIN, self::BREAK_MAX));
                     }
+                }
+
+                if (trim((string) ($parcel->photo_path ?? '')) !== '') {
+                    $slot->addSeconds(random_int(self::PHOTO_EXTRA_DELAY_MIN, self::PHOTO_EXTRA_DELAY_MAX));
                 }
 
                 $parcel->forceFill([
@@ -356,7 +365,7 @@ class WhatsAppQueueScheduler
     /**
      * حساب الموعد التالي في طابور المكتب (يراعي طابور الطرود وطابور الحملة معاً لمنع التزاحم).
      */
-    private function nextSlotForOffice(int $officeId, string $excludeParcelId): Carbon
+    private function nextSlotForOffice(int $officeId, string $excludeParcelId, bool $hasPhoto = false): Carbon
     {
         $now = now();
 
@@ -391,14 +400,18 @@ class WhatsAppQueueScheduler
         }
 
         if (! $lastScheduled) {
-            return $now->copy()->addSeconds(random_int(self::FIRST_MIN, self::FIRST_MAX));
+            $slot = $now->copy()->addSeconds(random_int(self::FIRST_MIN, self::FIRST_MAX));
+        } else {
+            $slot = $lastScheduled->copy()->addSeconds(random_int(self::GAP_MIN, self::GAP_MAX));
+
+            // استراحة بشرية بعد كل 15 رسالة متتالية في طابور المكتب لكسر النمط الآلي
+            if ($queuedCount > 0 && $queuedCount % self::BREAK_EVERY === 0) {
+                $slot->addSeconds(random_int(self::BREAK_MIN, self::BREAK_MAX));
+            }
         }
 
-        $slot = $lastScheduled->copy()->addSeconds(random_int(self::GAP_MIN, self::GAP_MAX));
-
-        // استراحة بشرية بعد كل 15 رسالة متتالية في طابور المكتب لكسر النمط الآلي
-        if ($queuedCount > 0 && $queuedCount % self::BREAK_EVERY === 0) {
-            $slot->addSeconds(random_int(self::BREAK_MIN, self::BREAK_MAX));
+        if ($hasPhoto) {
+            $slot->addSeconds(random_int(self::PHOTO_EXTRA_DELAY_MIN, self::PHOTO_EXTRA_DELAY_MAX));
         }
 
         return $slot;

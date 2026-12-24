@@ -23,6 +23,17 @@
                             <span class="material-symbols-outlined text-[12px]">location_on</span>
                             <span x-text="'من: ' + p.source_region"></span>
                         </span>
+                        @if(auth('office')->check() && auth('office')->user()->hasFeature('parcel_photo'))
+                        <button type="button"
+                                x-show="Boolean(p.photo_url)"
+                                x-cloak
+                                @click="openPhotoPreview(p)"
+                                title="معاينة صورة الطرد"
+                                class="inline-flex items-center gap-0.5 text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200/90 lg:dark:bg-teal-500/15 lg:dark:hover:bg-teal-500/25 lg:dark:text-teal-300 lg:dark:border-teal-500/30 transition-colors active:scale-95">
+                            <span class="material-symbols-outlined text-[12px]">photo_camera</span>
+                            <span>صورة</span>
+                        </button>
+                        @endif
                     </div>
                 </div>
             </div>

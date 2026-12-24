@@ -7,6 +7,7 @@ use App\Models\Parcel;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * خدمة موحدة لإرسال إشعارات وصول الطرد الوارد (SMS + جدولة واتساب)
@@ -15,6 +16,13 @@ use Illuminate\Support\Facades\Log;
 class ParcelArrivalNotificationService
 {
     public const DEFAULT_SMS_TEMPLATE = "عميلنا العزيز،\nمكتب: {office} ({branch})\nتم استلام طردكم: {package}\nيرجى التوجه للفرع للاستلام. شكراً لتعاملكم معنا.";
+
+    /** عبارات تدل على انقطاع جلسة الواتساب في ردود Evolution Go */
+    public const WHATSAPP_DISCONNECT_HINTS = [
+        'not logged', 'not connected', 'disconnected', 'no session', 'logged out',
+        'logout', 'not authenticated', 'session not found', 'instance not found',
+        'connection refused', 'could not resolve', 'failed to connect', 'timed out',
+    ];
 
     public function __construct(
         protected HttpSmsService $smsService,
@@ -177,5 +185,101 @@ class ParcelArrivalNotificationService
         }
 
         return $resultPayload;
+    }
+
+    /**
+     * التحقق مما إذا كان فشل طلب Evolution Go يعود إلى انقطاع جلسة الواتساب أو تعذر الوصول لخادم البوابة.
+     */
+    public static function isWhatsAppDisconnectError(array $result): bool
+    {
+        if (! isset($result['status'])) {
+            return true;
+        }
+
+        if (in_array((int) $result['status'], [401, 403], true)) {
+            return true;
+        }
+
+        $message = strtolower((string) ($result['message'] ?? '') . ' ' . json_encode($result['data'] ?? ''));
+        foreach (self::WHATSAPP_DISCONNECT_HINTS as $hint) {
+            if (str_contains($message, $hint)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * إرسال إشعار وصول الطرد عبر الواتساب (صورة + نص Spintax عند تفعيل parcel_photo وتوفر الصورة، مع Fallback نصي تلقائي).
+     */
+    public static function dispatchArrivalWhatsApp(
+        Parcel $parcel,
+        Office $office,
+        WhatsAppService $wa,
+        WhatsAppMessageComposer $composer,
+        ?int $delay = null
+    ): array {
+        $message = $composer->composeArrival($office, $parcel, $wa);
+        $photoPath = trim((string) ($parcel->photo_path ?? ''));
+
+        if ($office->hasFeature('parcel_photo') && $photoPath !== '') {
+            $disk = Storage::disk('public');
+
+            if ($disk->exists($photoPath)) {
+                $mediaUrl = $disk->url($photoPath);
+                $mediaResult = $wa->sendMedia(
+                    $parcel->recipient_phone,
+                    $mediaUrl,
+                    'image',
+                    $message,
+                    null,
+                    $delay
+                );
+
+                if (! empty($mediaResult['success'])) {
+                    return array_merge($mediaResult, [
+                        'used_media'    => true,
+                        'fallback_text' => false,
+                    ]);
+                }
+
+                // إذا كان السبب انقطاع جلسة الواتساب، لا نحوّل إلى sendText بل نعيد الخطأ لمعالجة الانقطاع المعتادة
+                if (self::isWhatsAppDisconnectError($mediaResult)) {
+                    return array_merge($mediaResult, [
+                        'used_media'    => true,
+                        'fallback_text' => false,
+                    ]);
+                }
+
+                Log::warning("WhatsApp arrival media send failed for parcel #{$parcel->id}; falling back to sendText.", [
+                    'office_id'  => $office->id,
+                    'parcel_id'  => $parcel->id,
+                    'photo_path' => $photoPath,
+                    'status'     => $mediaResult['status'] ?? null,
+                    'message'    => $mediaResult['message'] ?? null,
+                ]);
+            } else {
+                Log::warning("WhatsApp arrival photo missing on public disk for parcel #{$parcel->id}; falling back to sendText.", [
+                    'office_id'  => $office->id,
+                    'parcel_id'  => $parcel->id,
+                    'photo_path' => $photoPath,
+                ]);
+            }
+
+            $fallbackResult = $wa->sendText($parcel->recipient_phone, $message, $delay);
+
+            return array_merge($fallbackResult, [
+                'used_media'    => false,
+                'fallback_text' => true,
+            ]);
+        }
+
+        $textResult = $wa->sendText($parcel->recipient_phone, $message, $delay);
+
+        return array_merge($textResult, [
+            'used_media'    => false,
+            'fallback_text' => false,
+        ]);
     }
 }

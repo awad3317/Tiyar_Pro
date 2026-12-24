@@ -390,8 +390,14 @@ class WhatsAppService
         return $template;
     }
 
-    public function sendMedia(string $phone, string $fileUrl, string $type = 'document', ?string $caption = null, ?string $filename = null): array
-    {
+    public function sendMedia(
+        string $phone,
+        string $fileUrl,
+        string $type = 'document',
+        ?string $caption = null,
+        ?string $filename = null,
+        ?int $delay = null
+    ): array {
         try {
             $payload = [
                 'number' => $this->formatNumber($phone),
@@ -405,6 +411,10 @@ class WhatsAppService
 
             if ($filename) {
                 $payload['filename'] = $filename;
+            }
+
+            if ($delay !== null) {
+                $payload['delay'] = $delay;
             }
 
             $response = $this->client()->post('/send/media', $payload);

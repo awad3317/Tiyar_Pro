@@ -78,10 +78,22 @@ class FeatureSeeder extends Seeder
                 'category' => 'ui_tab',
                 'description' => 'تبويب مؤقت لاختيار عشرات الأرقام من جهات اتصال الجوال دفعة واحدة وتسجيلها كطرود واردة مع إرسال واتساب فقط بحماية تلقائية من الحظر',
             ],
+            [
+                'code' => 'parcel_photo',
+                'name' => 'تصوير الطرد وإرساله عبر واتساب',
+                'category' => 'general',
+                'description' => 'إتاحة التقاط صورة الطرد وحفظها في مجلد معزول للمكتب وإرسالها مع إشعار الواتساب للعميل مع تنظيف تلقائي',
+                'default_config' => ['retention_days' => 14],
+            ],
         ];
 
+        $defaultConfigs = [];
         $features = collect();
         foreach ($featuresData as $item) {
+            if (isset($item['default_config'])) {
+                $defaultConfigs[$item['code']] = $item['default_config'];
+            }
+
             $feature = Feature::query()->updateOrCreate(
                 ['code' => $item['code']],
                 [
@@ -102,11 +114,12 @@ class FeatureSeeder extends Seeder
         $pivotRows = [];
         foreach ($officeIds as $officeId) {
             foreach ($features as $feature) {
+                $defaultCfg = $defaultConfigs[$feature->code] ?? null;
                 $pivotRows[] = [
                     'office_id' => $officeId,
                     'feature_id' => $feature->id,
                     'is_enabled' => false,
-                    'config' => null,
+                    'config' => $defaultCfg !== null ? json_encode($defaultCfg, JSON_UNESCAPED_UNICODE) : null,
                     'created_at' => $now,
                     'updated_at' => $now,
                 ];
@@ -115,6 +128,18 @@ class FeatureSeeder extends Seeder
 
         if (! empty($pivotRows)) {
             DB::table('office_features')->insertOrIgnore($pivotRows);
+        }
+
+        foreach ($features as $feature) {
+            if (isset($defaultConfigs[$feature->code])) {
+                DB::table('office_features')
+                    ->where('feature_id', $feature->id)
+                    ->whereNull('config')
+                    ->update([
+                        'config' => json_encode($defaultConfigs[$feature->code], JSON_UNESCAPED_UNICODE),
+                        'updated_at' => $now,
+                    ]);
+            }
         }
 
         Office::clearAllOfficesFeaturesCache();

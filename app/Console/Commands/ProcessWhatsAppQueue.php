@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\BulkWhatsAppMessage;
 use App\Models\Office;
 use App\Models\Parcel;
+use App\Services\ParcelArrivalNotificationService;
 use App\Services\WhatsAppMessageComposer;
 use App\Services\WhatsAppQueueScheduler;
 use App\Services\WhatsAppService;
@@ -141,10 +142,15 @@ class ProcessWhatsAppQueue extends Command
             return;
         }
 
-        $message = $composer->composeArrival($office, $parcel, $wa);
-
+        // إرسال إشعار الوصول (صورة + نص Spintax عند تفعيل parcel_photo مع Fallback نصي تلقائي عند غياب/فشل الصورة)
         // delay يجعل Evolution Go يُظهر "يكتب الآن..." للمستلم قبل وصول الرسالة
-        $result = $wa->sendText($parcel->recipient_phone, $message, random_int(4000, 9000));
+        $result = ParcelArrivalNotificationService::dispatchArrivalWhatsApp(
+            $parcel,
+            $office,
+            $wa,
+            $composer,
+            random_int(4000, 9000)
+        );
 
         if (! empty($result['success'])) {
             $scheduler->markOfficeOnline($officeId);
@@ -247,23 +253,7 @@ class ProcessWhatsAppQueue extends Command
 
     private function isDisconnectError(array $result): bool
     {
-        // استثناء في الاتصال بالسيرفر نفسه (لا يوجد كود HTTP)
-        if (! isset($result['status'])) {
-            return true;
-        }
-
-        if (in_array((int) $result['status'], [401, 403], true)) {
-            return true;
-        }
-
-        $message = strtolower((string) ($result['message'] ?? '') . ' ' . json_encode($result['data'] ?? ''));
-        foreach (self::DISCONNECT_HINTS as $hint) {
-            if (str_contains($message, $hint)) {
-                return true;
-            }
-        }
-
-        return false;
+        return ParcelArrivalNotificationService::isWhatsAppDisconnectError($result);
     }
 }
 

@@ -27,4 +27,11 @@ Schedule::command('office:send-daily-reports')
     ->withoutOverlapping()
     ->runInBackground();
 
+// التنظيف اليومي التلقائي لصور الطرود المستلمة المنتهية أو المسلمة
+Schedule::command('parcels:cleanup-photos')
+    ->dailyAt('03:30')
+    ->timezone('Asia/Riyadh')
+    ->withoutOverlapping()
+    ->runInBackground();
+
 

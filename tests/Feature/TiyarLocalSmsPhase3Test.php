@@ -144,7 +144,7 @@ class TiyarLocalSmsPhase3Test extends TestCase
             ->assertOk();
 
         $parcelsLocalRes->assertSee('js/tiyar-local-sms.js?v=5', false)
-            ->assertSee('js/mursal-core.js?v=26', false)
+            ->assertSee('js/mursal-core.js?v=27', false)
             ->assertSee('js/outgoing-receipt-print.js?v=3', false)
             ->assertSee('hasNativeAppUpdater', false)
             ->assertSee('window.TiyarApp?.checkForUpdate?.()', false)
@@ -184,8 +184,8 @@ class TiyarLocalSmsPhase3Test extends TestCase
         $this->assertFileExists($receiptPrintJsPath);
 
         $swContent = file_get_contents($swPath);
-        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v52';", $swContent);
-        $this->assertStringContainsString("'/js/mursal-core.js?v=26'", $swContent);
+        $this->assertStringContainsString("const CACHE_NAME = 'mursal-pwa-v54';", $swContent);
+        $this->assertStringContainsString("'/js/mursal-core.js?v=27'", $swContent);
         $this->assertStringContainsString("'/js/outgoing-receipt-print.js?v=3'", $swContent);
         $this->assertStringContainsString("'/js/tiyar-local-sms.js?v=5'", $swContent);
         $this->assertStringContainsString("'/js/shipment-manifest-print.js?v=25'", $swContent);

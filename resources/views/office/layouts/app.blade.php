@@ -258,7 +258,10 @@
             }
         }
     </style>
-    <script src="{{ asset('js/mursal-core.js') }}?v=26"></script>
+    <script src="{{ asset('js/mursal-core.js') }}?v=27"></script>
+    @if(auth('office')->check() && auth('office')->user()->hasFeature('parcel_photo'))
+    <script src="{{ asset('js/parcel-photo-capture.js') }}?v=1"></script>
+    @endif
     <script src="{{ asset('js/outgoing-receipt-print.js') }}?v=3"></script>
     <script src="{{ asset('js/tiyar-local-sms.js') }}?v=5"></script>
     <script src="{{ asset('js/shipment-manifest-print.js') }}?v=25"></script>

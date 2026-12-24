@@ -10,10 +10,13 @@ use App\Services\ParcelArrivalNotificationService;
 use App\Services\WhatsAppMessageComposer;
 use App\Services\WhatsAppQueueScheduler;
 use App\Services\WhatsAppService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Carbon\Carbon;
 
 class ParcelController extends Controller
@@ -274,12 +277,16 @@ class ParcelController extends Controller
             ], 422);
         }
 
-        // 5. تجهيز نص محمي من بصمة الـ Spam (ترحيب متغير + سطر رد + محارف مخفية + رمز مرجعي)
-        $message = app(WhatsAppMessageComposer::class)->composeArrival($office, $parcel, $wa);
-
+        // 5. إرسال إشعار الوصول المحمي بـ Spintax (مع الصورة إذا كانت الميزة مفعّلة للمكتب والملف موجود، أو Fallback نصي تلقائي)
         try {
             // تأخير خفيف (0.3 - 0.7 ثانية) للإرسال اليدوي الفردي لضمان استجابة سريعة جداً للموظف على الكمبيوتر بدلاً من انتظار 4-9 ثوانٍ
-            $result = $wa->sendText($parcel->recipient_phone, $message, random_int(300, 700));
+            $result = ParcelArrivalNotificationService::dispatchArrivalWhatsApp(
+                $parcel,
+                $office,
+                $wa,
+                app(WhatsAppMessageComposer::class),
+                random_int(300, 700)
+            );
 
             if (!empty($result['success'])) {
                 Cache::put($cacheKey, 'online', now()->addMinutes(15));
@@ -296,7 +303,7 @@ class ParcelController extends Controller
 
             $errMsg = (string) ($result['message'] ?? 'خطأ في خادم الواتساب');
             $statusCode = (int) ($result['status'] ?? 500);
-            if ($statusCode === 0 || $statusCode >= 500 || str_contains(strtolower($errMsg), 'disconnect') || str_contains(strtolower($errMsg), 'not connected') || str_contains(strtolower($errMsg), 'timed out')) {
+            if (ParcelArrivalNotificationService::isWhatsAppDisconnectError($result) || $statusCode === 0 || $statusCode >= 500) {
                 Cache::put($cacheKey, 'offline', now()->addSeconds(90));
             }
 
@@ -518,6 +525,36 @@ class ParcelController extends Controller
             ], 401);
         }
 
+        // التحقق من معرّف المزامنة (client_uuid) لمنع تكرار الطرد أو الصورة عند إعادة المزامنة
+        $rawClientUuid = $request->input('client_uuid');
+        if ($rawClientUuid !== null && trim((string) $rawClientUuid) !== '') {
+            $request->validate([
+                'client_uuid' => ['nullable', 'uuid'],
+            ], [
+                'client_uuid.uuid' => 'معرّف المزامنة (client_uuid) غير صالح.',
+            ]);
+        }
+        $clientUuid = ($rawClientUuid !== null && trim((string) $rawClientUuid) !== '')
+            ? strtolower(trim((string) $rawClientUuid))
+            : null;
+
+        if ($clientUuid !== null) {
+            $existingParcel = Parcel::where('office_id', $office->id)
+                ->where('client_uuid', $clientUuid)
+                ->first();
+
+            if ($existingParcel) {
+                return $this->buildIdempotentSingleResponse($existingParcel, $office);
+            }
+
+            if (Parcel::where('client_uuid', $clientUuid)->exists()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'معرّف المزامنة (client_uuid) مستخدم مسبقاً.',
+                ], 422);
+            }
+        }
+
         $phone         = trim($this->normalizeEasternDigits($request->input('phone', '')));
         $desc          = trim($request->input('description', 'طرد'));
         $recipientName = trim((string) $request->input('recipient_name', '')) ?: null;
@@ -562,6 +599,34 @@ class ParcelController extends Controller
             $slotNumber = $rawSlot !== '' ? mb_substr($rawSlot, 0, 50) : null;
         }
 
+        // حفظ صورة الطرد في مجلد معزول للمكتب فقط إذا كانت ميزة parcel_photo مفعّلة للمكتب (وتجاهلها تماماً دون خطأ إذا كانت مغلقة)
+        $photoPath = null;
+        $hasIncomingPhoto = $request->files->has('photo')
+            || ($request->has('photo') && $request->input('photo') !== null && $request->input('photo') !== '');
+        if ($office->hasFeature('parcel_photo') && $hasIncomingPhoto) {
+            $request->validate([
+                'photo' => ['nullable', 'file', 'mimetypes:image/jpeg,image/webp,image/png', 'max:1024'],
+            ], [
+                'photo.file'      => 'ملف صورة الطرد غير صالح.',
+                'photo.mimetypes' => 'صيغة صورة الطرد يجب أن تكون JPEG أو WebP أو PNG فقط.',
+                'photo.max'       => 'حجم صورة الطرد يجب ألا يتجاوز 1 ميجابايت.',
+            ]);
+
+            $uploadedPhoto = $request->file('photo');
+            if ($uploadedPhoto !== null) {
+                $mime = strtolower((string) $uploadedPhoto->getMimeType());
+                $ext = match ($mime) {
+                    'image/webp' => 'webp',
+                    'image/png'  => 'png',
+                    default      => 'jpg',
+                };
+                $directory = sprintf('parcels/office_%d/%s', $office->id, now()->format('Y-m'));
+                $filename  = (string) Str::uuid() . '.' . $ext;
+                $stored    = $uploadedPhoto->storeAs($directory, $filename, 'public');
+                $photoPath = $stored !== false ? $stored : null;
+            }
+        }
+
         $alreadySentLocally = $request->boolean('already_sent_locally');
         $rawProviderMsgId = trim((string) $request->input('sms_provider_message_id', ''));
         $providerMessageId = $rawProviderMsgId !== '' ? mb_substr($rawProviderMsgId, 0, 100) : null;
@@ -569,10 +634,12 @@ class ParcelController extends Controller
         // 1. إنشاء الطرد في قاعدة البيانات
         try {
             $parcel = Parcel::create([
+                'client_uuid'             => $clientUuid,
                 'office_id'               => $office->id,
                 'recipient_name'          => $recipientName,
                 'recipient_phone'         => $phone,
                 'package_type'            => $desc ?: 'طرد',
+                'photo_path'              => $photoPath,
                 'cod_amount'              => $codAmount,
                 'source_region'           => $sourceRegion,
                 'slot_number'             => $slotNumber,
@@ -583,7 +650,26 @@ class ParcelController extends Controller
                 'sms_failure_reason'      => null,
                 'sms_provider_message_id' => $alreadySentLocally ? $providerMessageId : null,
             ]);
+        } catch (UniqueConstraintViolationException $e) {
+            if ($photoPath !== null) {
+                Storage::disk('public')->delete($photoPath);
+            }
+            if ($clientUuid !== null) {
+                $raceParcel = Parcel::where('office_id', $office->id)
+                    ->where('client_uuid', $clientUuid)
+                    ->first();
+                if ($raceParcel) {
+                    return $this->buildIdempotentSingleResponse($raceParcel, $office);
+                }
+            }
+            return response()->json([
+                'success' => false,
+                'message' => 'تعذر حفظ الطرد بسبب تكرار معرّف المزامنة.'
+            ], 422);
         } catch (\Throwable $e) {
+            if ($photoPath !== null) {
+                Storage::disk('public')->delete($photoPath);
+            }
             Log::error("QuickSendSingle - فشل حفظ الطرد: " . $e->getMessage(), [
                 'phone' => $phone,
                 'desc'  => $desc
@@ -640,6 +726,27 @@ class ParcelController extends Controller
         }
 
         return response()->json($singleResponse);
+    }
+
+    /**
+     * بناء رد نجاح متطابق (Idempotent) عند إعادة إرسال نفس client_uuid لنفس المكتب دون تكرار الطرد أو الإشعار.
+     */
+    private function buildIdempotentSingleResponse(Parcel $existingParcel, $office)
+    {
+        $isSmsOutOfBalance = Cache::has("sms_out_of_balance_office_{$office->id}");
+
+        return response()->json([
+            'success'               => true,
+            'idempotent'            => true,
+            'sms_sent'              => in_array($existingParcel->sms_status, ['sent', 'delivered'], true),
+            'sms_out_of_balance'    => (bool) $isSmsOutOfBalance,
+            'sms_status_data'       => $isSmsOutOfBalance ? Cache::get("sms_out_of_balance_office_{$office->id}") : null,
+            'whatsapp_sent'         => $existingParcel->whatsapp_status === 'sent',
+            'whatsapp_queued'       => $existingParcel->whatsapp_status === 'pending',
+            'whatsapp_scheduled_at' => $existingParcel->whatsapp_scheduled_at?->toIso8601String(),
+            'message'               => 'تم تسجيل الطرد مسبقاً.',
+            'parcel'                => $existingParcel,
+        ]);
     }
 
     /**

@@ -221,6 +221,7 @@
          * ----------------------------------------------------------------*/
         window.parcelApp = () => ({
             ...officeShell(),
+            quickSendSingleEndpoint: ROUTES.quickSendSingle,
 
             parcels: [],
             syncQueue: [],
@@ -301,6 +302,33 @@
             returnModal: {
                 open: false,
                 parcel: null,
+            },
+
+            // مودال معاينة صورة الطرد (لا يحمّل أي صورة إلا عند النقر)
+            photoPreviewModal: {
+                open: false,
+                url: '',
+                title: '',
+                phone: '',
+            },
+
+            openPhotoPreview(parcel) {
+                if (!parcel || !parcel.photo_url) return;
+                this.photoPreviewModal = {
+                    open: true,
+                    url: parcel.photo_url,
+                    title: parcel.package_type || 'صورة الطرد',
+                    phone: parcel.recipient_phone || '',
+                };
+            },
+
+            closePhotoPreview() {
+                this.photoPreviewModal = {
+                    open: false,
+                    url: '',
+                    title: '',
+                    phone: '',
+                };
             },
 
             // مودال تأكيد إلغاء التسليم (إرجاع للمكتب الحالي)
@@ -946,251 +974,7 @@
                 }
             },
 
-            // ---------- الإرسال التدريجي الفردي (Streaming Dispatch) ----------
-
-            addToStreamingQueue(phone, description, recipientName = '', codAmount = null, sourceRegion = '', slotNumber = '') {
-                const id = ++this.streamingIdCounter;
-                const parsedCod = (codAmount !== null && codAmount !== '' && !isNaN(codAmount)) ? parseFloat(codAmount) : null;
-                const cleanRegion = String(sourceRegion || this.quickSms?.sourceRegion || '').trim();
-                const cleanSlot = String(slotNumber || '').trim();
-                const entry = {
-                    id,
-                    phone,
-                    description,
-                    recipientName: (recipientName || '').trim(),
-                    codAmount: (parsedCod && parsedCod > 0) ? parsedCod : null,
-                    sourceRegion: cleanRegion || null,
-                    slotNumber: cleanSlot || null,
-                    channel: this.quickSms?.channel || 'whatsapp',
-                    status: 'pending',   // pending | success | failed
-                    message: '',
-                    smsSent: false,
-                    whatsappSent: false,
-                };
-                this.streamingQueue.unshift(entry);
-                this.dispatchSingle(entry);
-                return entry;
-            },
-
-            async dispatchSingle(entry) {
-                const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
-                
-                // استخدام الرابط المباشر كـ Fallback لو كان ROUTES غير معرف
-                const url = (typeof ROUTES !== 'undefined' && ROUTES.quickSendSingle) 
-                            ? ROUTES.quickSendSingle 
-                            : '/office/parcels/quick-send-single';
-
-                const payload = {
-                    phone: entry.phone,
-                    description: entry.description,
-                    recipient_name: entry.recipientName || null,
-                    cod_amount: (entry.codAmount && entry.codAmount > 0) ? entry.codAmount : null,
-                    source_region: entry.sourceRegion || null,
-                    slot_number: entry.slotNumber || null,
-                    channel: entry.channel || this.quickSms?.channel || 'whatsapp'
-                };
-
-                // إذا كان الجهاز غير متصل بالإنترنت حالياً:
-                if (!navigator.onLine || !this.isOnline) {
-                    await this.handleOfflineSingleDispatch(entry, payload);
-                    return;
-                }
-
-                try {
-                    const response = await fetch(url, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Accept': 'application/json',
-                            'X-CSRF-TOKEN': token || ''
-                        },
-                        body: JSON.stringify(payload)
-                    });
-
-                    const data = await response.json().catch(() => ({}));
-
-                    // البحث عن العنصر في المصفوفة بواسطة الـ id
-                    const targetIndex = this.streamingQueue.findIndex(item => item.id === entry.id);
-
-                    if (targetIndex !== -1) {
-                        if (response.ok && (data.success === true || data.status === 'success')) {
-                            // تحديث مباشر داخل المصفوفة
-                            this.streamingQueue[targetIndex].status = 'success';
-                            this.streamingQueue[targetIndex].smsSent = Boolean(data.sms_sent);
-                            this.streamingQueue[targetIndex].whatsappSent = Boolean(data.whatsapp_sent);
-                            this.streamingQueue[targetIndex].whatsappQueued = Boolean(data.whatsapp_queued);
-                        } else {
-                            this.streamingQueue[targetIndex].status = 'failed';
-                            this.streamingQueue[targetIndex].error = data.message || 'فشل الإرسال';
-                        }
-                        
-                        // 👈 السطر السحري لإجبار Alpine على تحديث الشاشة والعدادات فوراً
-                        this.streamingQueue = [...this.streamingQueue];
-                    }
-
-                    // التحقق مما إذا كان السيرفر أرجع أن رصيد SMS منتهي
-                    if (data && data.sms_out_of_balance) {
-                        this.handleSmsOutOfBalance(data.sms_status_data);
-                    }
-
-                    // تحديث جدول الطرود بالصفحة فوراً بدون إعادة تحميل كامل القائمة من السيرفر
-                    if (response.ok) {
-                        if (data.parcel && window.MursalDB) {
-                            await window.MursalDB.put(window.MURSAL_STORES.parcels, data.parcel);
-                            const exists = this.parcels.some((p) => p.id === data.parcel.id);
-                            if (!exists) {
-                                this.parcels = [data.parcel, ...this.parcels];
-                                this.recomputeStatusCounts();
-                                this.$nextTick(() => this.refreshScrollObserver());
-                            } else {
-                                const idx = this.parcels.findIndex((p) => p.id === data.parcel.id);
-                                if (idx !== -1) {
-                                    this.parcels[idx] = data.parcel;
-                                    this.parcels = [...this.parcels];
-                                }
-                            }
-                        } else if (typeof this.refreshFromServer === 'function') {
-                            this.refreshFromServer();
-                        }
-
-                        // تنفيذ الإرسال المحلي لتطبيق «تيار SMS» وتحديث الطرد في الواجهة و MursalDB فوراً حسب النتيجة
-                        if (data.local_sms?.required && window.TiyarLocalSms) {
-                            const localRes = await window.TiyarLocalSms.dispatchLocalSms(data.local_sms);
-                            const updatedStatus = localRes.sms_status || (localRes.ok ? 'sent' : 'failed');
-                            const updatedReason = localRes.ok ? null : (localRes.message || 'تعذر إرسال الرسالة محلياً.');
-
-                            const pIdx = this.parcels.findIndex((p) => String(p.id) === String(data.local_sms.parcel_id));
-                            if (pIdx !== -1) {
-                                const nextParcel = {
-                                    ...this.parcels[pIdx],
-                                    sms_status: updatedStatus,
-                                    sms_failure_reason: updatedReason,
-                                    sms_provider_message_id: localRes.provider_message_id || this.parcels[pIdx].sms_provider_message_id || null,
-                                };
-                                this.parcels[pIdx] = nextParcel;
-                                this.parcels = this.sortParcels(this.parcels);
-                                if (window.MursalDB) {
-                                    await window.MursalDB.put(window.MURSAL_STORES.parcels, nextParcel).catch(() => {});
-                                }
-                            }
-
-                            const qIdx = this.streamingQueue.findIndex((item) => item.id === entry.id);
-                            if (qIdx !== -1) {
-                                this.streamingQueue[qIdx].smsSent = Boolean(localRes.ok);
-                                this.streamingQueue = [...this.streamingQueue];
-                            }
-
-                            if (!localRes.ok) {
-                                this.showFeedback(localRes.message, true);
-                            }
-                        }
-                    }
-
-                    // جدولة فحص حالة البوابة بعد 7 ثوانٍ لرصد نتيجة الـ Webhook
-                    if (data.sms_sent || payload.channel === 'sms' || payload.channel === 'both') {
-                        this.scheduleSmsStatusCheck(7000);
-                    }
-
-                } catch (err) {
-                    console.warn('Streaming dispatch online error, handling offline fallback:', err);
-                    await this.handleOfflineSingleDispatch(entry, payload);
-                }
-            },
-
-            async handleOfflineSingleDispatch(entry, payload) {
-                const tempId = 'temp-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6);
-                const wantsSms = payload.channel === 'sms' || payload.channel === 'both';
-                const isLocalSmsMode = Boolean(wantsSms && window.TiyarLocalSms && window.TiyarLocalSms.isEnabled());
-
-                const localParcel = {
-                    id: tempId,
-                    recipient_phone: entry.phone,
-                    recipient_name: entry.recipientName || null,
-                    package_type: entry.description || 'طرد',
-                    cod_amount: payload.cod_amount,
-                    source_region: payload.source_region || null,
-                    slot_number: payload.slot_number || null,
-                    status: 'in_office',
-                    sms_status: isLocalSmsMode ? 'pending' : null,
-                    sms_failure_reason: null,
-                    sms_provider_message_id: null,
-                    created_at: new Date().toISOString(),
-                    is_local_temp: true,
-                };
-
-                // في مكاتب tiyar_local نرسل الـ SMS فوراً من شريحة الجوال عبر 127.0.0.1:8080 حتى بدون إنترنت 100%
-                let localSmsResult = null;
-                if (isLocalSmsMode) {
-                    localSmsResult = await window.TiyarLocalSms.sendOfflineParcelSms(localParcel);
-                    if (localSmsResult.ok) {
-                        localParcel.sms_status = 'sent';
-                        localParcel.sms_failure_reason = null;
-                        localParcel.sms_provider_message_id = localSmsResult.provider_message_id || null;
-                    } else {
-                        localParcel.sms_status = 'failed';
-                        localParcel.sms_failure_reason = localSmsResult.message || 'تطبيق تيار SMS غير مشغّل على هذا الجوال.';
-                    }
-                }
-
-                // 1. الحفظ في IndexedDB (MursalDB)
-                if (window.MursalDB) {
-                    await window.MursalDB.put(window.MURSAL_STORES.parcels, localParcel);
-                }
-
-                // 2. الإضافة إلى قائمة الطرود المعروضة فوراً
-                this.parcels = this.sortParcels([localParcel, ...this.parcels]);
-                this.recomputeStatusCounts();
-                this.$nextTick(() => this.refreshScrollObserver());
-
-                // 3. الإضافة إلى طابور المزامنة MursalSync (مع تمرير already_sent_locally عند نجاح الإرسال المحلي لمنع التكرار)
-                if (window.MursalSync) {
-                    const url = (typeof ROUTES !== 'undefined' && ROUTES.quickSendSingle) 
-                                ? ROUTES.quickSendSingle 
-                                : '/office/parcels/quick-send-single';
-                    const syncPayload = {
-                        ...payload,
-                        _temp_parcel_id: tempId,
-                    };
-                    if (localSmsResult && localSmsResult.ok) {
-                        syncPayload.already_sent_locally = true;
-                        syncPayload.sms_provider_message_id = localSmsResult.provider_message_id || null;
-                    }
-                    await window.MursalSync.enqueue(url, syncPayload);
-                    this.syncQueue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
-                    this.recomputePendingIds();
-                }
-
-                // 4. تحديث حالة العنصر في القائمة الحية
-                const targetIndex = this.streamingQueue.findIndex(item => item.id === entry.id);
-                if (targetIndex !== -1) {
-                    this.streamingQueue[targetIndex].status = 'success';
-                    this.streamingQueue[targetIndex].smsSent = Boolean(localSmsResult?.ok);
-                    this.streamingQueue[targetIndex].message = localSmsResult?.ok
-                        ? 'تم الحفظ وإرسال SMS محلياً (بدون إنترنت)'
-                        : 'تم الحفظ محلياً (بانتظار المزامنة)';
-                    this.streamingQueue = [...this.streamingQueue];
-                }
-
-                if (isLocalSmsMode && localSmsResult && !localSmsResult.ok) {
-                    this.showFeedback(localSmsResult.message, true);
-                }
-            },
-
-            async retryStreamingEntry(entry) {
-                entry.status = 'pending';
-                entry.message = '';
-                await this.dispatchSingle(entry);
-            },
-
-            get streamingSentCount() {
-                return (this.streamingQueue || []).filter(e => e.status === 'success').length;
-            },
-            get streamingPendingCount() {
-                return (this.streamingQueue || []).filter(e => e.status === 'pending').length;
-            },
-            get streamingFailedCount() {
-                return (this.streamingQueue || []).filter(e => e.status === 'failed').length;
-            },
+            // ---------- الإرسال التدريجي الفردي (Streaming Dispatch): موحّد بالكامل من officeShell في mursal-core.js ----------
 
             // ---------- تحميل ومزامنة البيانات ----------
 

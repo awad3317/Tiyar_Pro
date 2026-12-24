@@ -21,14 +21,16 @@ trait HasOfficeFeatures
     public static function bootHasOfficeFeatures(): void
     {
         static::created(function (Office $office): void {
-            $featureIds = Feature::query()->pluck('id');
-            if ($featureIds->isNotEmpty()) {
+            $features = Feature::query()->get(['id', 'code']);
+            if ($features->isNotEmpty()) {
                 $now = now();
-                $records = $featureIds->map(fn ($featureId) => [
+                $records = $features->map(fn (Feature $feature) => [
                     'office_id' => $office->id,
-                    'feature_id' => $featureId,
+                    'feature_id' => $feature->id,
                     'is_enabled' => false,
-                    'config' => null,
+                    'config' => $feature->code === 'parcel_photo'
+                        ? json_encode(['retention_days' => 14], JSON_UNESCAPED_UNICODE)
+                        : null,
                     'created_at' => $now,
                     'updated_at' => $now,
                 ])->all();
@@ -169,7 +171,9 @@ trait HasOfficeFeatures
                 'office_id' => $this->id,
                 'feature_id' => $f->id,
                 'is_enabled' => false,
-                'config' => null,
+                'config' => $f->code === 'parcel_photo'
+                    ? json_encode(['retention_days' => 14], JSON_UNESCAPED_UNICODE)
+                    : null,
                 'created_at' => $now,
                 'updated_at' => $now,
             ])->all();

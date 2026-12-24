@@ -1,6 +1,7 @@
 @php
     $currentOffice = auth('office')->user();
     $isWaConnected = $currentOffice ? (\Illuminate\Support\Facades\Cache::get('whatsapp_status_office_' . $currentOffice->id) === 'online') : false;
+    $hasParcelPhotoFeature = auth('office')->check() && auth('office')->user()->hasFeature('parcel_photo');
 @endphp
 
 {{-- منطق العملاء المميزين (لكل مكتب قائمته الخاصة، تخزين محلي في IndexedDB + مزامنة مع السيرفر) --}}
@@ -274,6 +275,7 @@
 {{-- مودال الإرسال السريع التدريجي للـ SMS (شاشة كاملة تتكيف مع الكيبورد) --}}
 <div x-data="{ 
         ...mursalFavoritesMixin(),
+        hasPhotoFeature: {{ $hasParcelPhotoFeature ? 'true' : 'false' }},
         isClosing: false,
         isWaConnected: {{ $isWaConnected ? 'true' : 'false' }},
         waStatusChecked: false,
@@ -281,6 +283,139 @@
         isPickingContact: false,
         contactPhoneChoices: [],
         contactPickedName: '',
+
+        submitQuickSmsEntry() {
+            if (this.isClosing) return;
+            const phone = this.normalizeText(this.quickSms.phone).replace(/\D/g, '');
+            if (phone.length === 9 && /^7[01378]/.test(phone)) {
+                const attachedBlob = (this.hasPhotoFeature && this.photoBlob) ? this.photoBlob : null;
+                this.addToStreamingQueue(
+                    phone,
+                    this.quickSms.description || 'طرد',
+                    this.quickSms.recipientName || '',
+                    this.quickSms.codAmount || null,
+                    this.quickSms.sourceRegion || '',
+                    this.quickSms.slotNumber || '',
+                    attachedBlob
+                );
+                this.quickSms.phone = '';
+                this.quickSms.description = '';
+                this.quickSms.recipientName = '';
+                this.quickSms.codAmount = '';
+                this.quickSms.slotNumber = '';
+                if (this.hasPhotoFeature && typeof this.clearCapturedPhoto === 'function') {
+                    this.clearCapturedPhoto();
+                }
+                this.$nextTick(() => document.getElementById('streaming-phone-input')?.focus());
+            } else {
+                this.showFeedback('أدخل رقم هاتف صالح', true);
+                document.getElementById('streaming-phone-input')?.focus();
+            }
+        },
+
+        @if($hasParcelPhotoFeature)
+        cameraOpen: false,
+        cameraStarting: false,
+        isCompressingPhoto: false,
+        cameraStream: null,
+        photoBlob: null,
+        photoPreviewUrl: null,
+        photoSizeKb: 0,
+
+        async toggleInlineCamera() {
+            if (!this.hasPhotoFeature || this.isClosing) return;
+            if (this.cameraOpen) {
+                this.stopInlineCamera();
+                return;
+            }
+            if (!window.MursalParcelPhoto) {
+                this.showFeedback('تعذر تحميل أداة الكاميرا، يرجى تحديث الصفحة.', true);
+                return;
+            }
+            this.cameraOpen = true;
+            this.cameraStarting = true;
+            await this.$nextTick();
+            try {
+                this.cameraStream = await window.MursalParcelPhoto.startCamera(this.$refs.parcelCameraVideo, {
+                    onAutoStop: () => {
+                        this.cameraOpen = false;
+                        this.cameraStarting = false;
+                        this.cameraStream = null;
+                    },
+                });
+            } catch (err) {
+                this.cameraOpen = false;
+                this.cameraStream = null;
+                this.showFeedback(err?.message || 'تعذر فتح الكاميرا.', true);
+            } finally {
+                this.cameraStarting = false;
+            }
+        },
+
+        stopInlineCamera() {
+            if (window.MursalParcelPhoto) {
+                window.MursalParcelPhoto.stopCamera(this.cameraStream, this.$refs.parcelCameraVideo);
+            }
+            this.cameraStream = null;
+            this.cameraOpen = false;
+            this.cameraStarting = false;
+        },
+
+        async snapParcelPhoto() {
+            if (!this.hasPhotoFeature || !this.cameraOpen || this.isCompressingPhoto || this.isClosing) return;
+            if (!window.MursalParcelPhoto || !this.$refs.parcelCameraVideo) return;
+            this.isCompressingPhoto = true;
+            try {
+                const compressed = await window.MursalParcelPhoto.compressParcelImage(this.$refs.parcelCameraVideo, {
+                    maxDim: 1024,
+                    quality: 0.72,
+                    previousPreviewUrl: this.photoPreviewUrl,
+                });
+                this.photoBlob = compressed.blob;
+                this.photoPreviewUrl = compressed.previewUrl;
+                this.photoSizeKb = compressed.sizeKb;
+            } catch (err) {
+                this.showFeedback(err?.message || 'تعذر التقاط الصورة، حاول مجدداً.', true);
+            } finally {
+                this.isCompressingPhoto = false;
+            }
+        },
+
+        async onGalleryPhotoSelected(event) {
+            if (!this.hasPhotoFeature || this.isClosing || !window.MursalParcelPhoto) return;
+            this.isCompressingPhoto = true;
+            try {
+                const compressed = await window.MursalParcelPhoto.compressFromFileInput(event, {
+                    maxDim: 1024,
+                    quality: 0.72,
+                    previousPreviewUrl: this.photoPreviewUrl,
+                });
+                if (compressed) {
+                    this.photoBlob = compressed.blob;
+                    this.photoPreviewUrl = compressed.previewUrl;
+                    this.photoSizeKb = compressed.sizeKb;
+                }
+            } catch (err) {
+                this.showFeedback(err?.message || 'تعذر ضغط الصورة المختارة.', true);
+            } finally {
+                this.isCompressingPhoto = false;
+            }
+        },
+
+        clearCapturedPhoto() {
+            if (this.photoPreviewUrl && window.MursalParcelPhoto) {
+                window.MursalParcelPhoto.revokePreviewUrl(this.photoPreviewUrl);
+            }
+            this.photoBlob = null;
+            this.photoPreviewUrl = null;
+            this.photoSizeKb = 0;
+        },
+
+        teardownPhotoCamera() {
+            this.stopInlineCamera();
+            this.clearCapturedPhoto();
+        },
+        @endif
 
         extractYemeniPhone(rawTel) {
             let digits = this.normalizeText(String(rawTel || '')).replace(/\D/g, '');
@@ -410,16 +545,16 @@
             .catch(() => { this.waStatusChecked = true; });
         }
     }" 
-    x-init="quickSms.channel = isWaConnected ? 'both' : 'sms'; checkWhatsAppStatus(); initFavorites()"
+    x-init="quickSms.channel = isWaConnected ? 'both' : 'sms'; checkWhatsAppStatus(); initFavorites(); $watch('quickSms.open', (val) => { if (!val && hasPhotoFeature && typeof teardownPhotoCamera === 'function') teardownPhotoCamera(); })"
     x-show="quickSms.open" 
     x-cloak 
     class="fixed inset-0 z-50 flex flex-col bg-white lg:dark:bg-slate-950/60"
     @open-quick-sms.window="isClosing = false; contactPhoneChoices = []; contactPickedName = ''; checkWhatsAppStatus(); loadLocalFavorites(); syncFavorites(); openQuickSmsModal()"
-    @keydown.escape.window="if (quickSms.open && !isClosing && streamingPendingCount === 0) resetQuickSms()">
+    @keydown.escape.window="if (quickSms.open && !isClosing && streamingPendingCount === 0) { if (hasPhotoFeature && typeof teardownPhotoCamera === 'function') teardownPhotoCamera(); resetQuickSms(); }">
 
     {{-- خلفية التعتيم للشاشات الكبيرة (Desktop) --}}
     <div class="fixed inset-0 bg-slate-950/60 backdrop-blur-sm transition-opacity md:block hidden"
-        x-show="quickSms.open" @click="if (!isClosing && streamingPendingCount === 0) resetQuickSms()">
+        x-show="quickSms.open" @click="if (!isClosing && streamingPendingCount === 0) { if (hasPhotoFeature && typeof teardownPhotoCamera === 'function') teardownPhotoCamera(); resetQuickSms(); }">
     </div>
 
     {{-- بطاقة المودال: شاشة كاملة على الجوال (h-[100dvh]) وبطاقة مركزية على الديسكتوب --}}
@@ -458,7 +593,7 @@
                     </div>
                 </template>
 
-                <button type="button" @click="if (!isClosing) resetQuickSms()" :disabled="isClosing"
+                <button type="button" @click="if (!isClosing) { if (hasPhotoFeature && typeof teardownPhotoCamera === 'function') teardownPhotoCamera(); resetQuickSms(); }" :disabled="isClosing"
                     class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-400 hover:text-slate-600 lg:dark:bg-slate-800 lg:dark:hover:bg-slate-700 lg:dark:text-slate-300 flex items-center justify-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
                     <span class="material-symbols-outlined text-[15px]">close</span>
                 </button>
@@ -648,22 +783,7 @@
             <div class="relative grid grid-cols-2 gap-2">
                 <div>
                     <label class="block text-[11px] font-bold text-slate-600 lg:dark:text-slate-300 mb-0.5">نوع الطرد</label>
-                    <input type="text" x-ref="streamingDescInput" x-model="quickSms.description" :disabled="isClosing" @keydown.enter.prevent="
-                        if (isClosing) return;
-                        const phone = normalizeText(quickSms.phone).replace(/\D/g, '');
-                        if (phone.length === 9 && /^7[01378]/.test(phone)) {
-                            addToStreamingQueue(phone, quickSms.description || 'طرد', quickSms.recipientName || '', quickSms.codAmount || null, quickSms.sourceRegion || '', quickSms.slotNumber || '');
-                            quickSms.phone = '';
-                            quickSms.description = '';
-                            quickSms.recipientName = '';
-                            quickSms.codAmount = '';
-                            quickSms.slotNumber = '';
-                            $nextTick(() => document.getElementById('streaming-phone-input').focus());
-                        } else {
-                            showFeedback('رقم الهاتف غير صالح', true);
-                            document.getElementById('streaming-phone-input').focus();
-                        }
-                    " dir="rtl" autocomplete="off"
+                    <input type="text" x-ref="streamingDescInput" x-model="quickSms.description" :disabled="isClosing" @keydown.enter.prevent="submitQuickSmsEntry()" dir="rtl" autocomplete="off"
                         class="w-full py-2 px-3 text-xs font-bold text-slate-700 rounded-2xl border border-slate-200 bg-slate-50/80 focus-within:bg-white lg:dark:bg-[#1A222C] lg:dark:border-slate-700 lg:dark:text-slate-100 outline-none focus:border-secondary focus:ring-2 focus:ring-secondary/20 placeholder:text-slate-300 lg:dark:placeholder:text-slate-500 transition-all disabled:opacity-50"
                         placeholder="طرد" />
                 </div>
@@ -676,22 +796,7 @@
                         @focus="favSearchField = 'name'"
                         @blur="if (favSearchField === 'name') favSearchField = null"
                         @input="favSearchField = 'name'"
-                        @keydown.enter.prevent="
-                        if (isClosing) return;
-                        const phone = normalizeText(quickSms.phone).replace(/\D/g, '');
-                        if (phone.length === 9 && /^7[01378]/.test(phone)) {
-                            addToStreamingQueue(phone, quickSms.description || 'طرد', quickSms.recipientName || '', quickSms.codAmount || null, quickSms.sourceRegion || '', quickSms.slotNumber || '');
-                            quickSms.phone = '';
-                            quickSms.description = '';
-                            quickSms.recipientName = '';
-                            quickSms.codAmount = '';
-                            quickSms.slotNumber = '';
-                            $nextTick(() => document.getElementById('streaming-phone-input').focus());
-                        } else {
-                            showFeedback('رقم الهاتف غير صالح', true);
-                            document.getElementById('streaming-phone-input').focus();
-                        }
-                    " dir="rtl" autocomplete="off"
+                        @keydown.enter.prevent="submitQuickSmsEntry()" dir="rtl" autocomplete="off"
                         class="w-full py-2 px-3 text-xs font-bold text-slate-700 rounded-2xl border border-slate-200 bg-slate-50/80 focus-within:bg-white lg:dark:bg-[#1A222C] lg:dark:border-slate-700 lg:dark:text-slate-100 outline-none focus:border-secondary focus:ring-2 focus:ring-secondary/20 placeholder:text-slate-300 lg:dark:placeholder:text-slate-500 transition-all disabled:opacity-50"
                         placeholder="بدون اسم" />
                 </div>
@@ -921,22 +1026,7 @@
                                x-ref="streamingCodInput"
                                x-model="quickSms.codAmount"
                                :disabled="isClosing"
-                               @keydown.enter.prevent="
-                                   if (isClosing) return;
-                                   const phone = normalizeText(quickSms.phone).replace(/\D/g, '');
-                                   if (phone.length === 9 && /^7[01378]/.test(phone)) {
-                                       addToStreamingQueue(phone, quickSms.description || 'طرد', quickSms.recipientName || '', quickSms.codAmount || null, quickSms.sourceRegion || '', quickSms.slotNumber || '');
-                                       quickSms.phone = '';
-                                       quickSms.description = '';
-                                       quickSms.recipientName = '';
-                                       quickSms.codAmount = '';
-                                       quickSms.slotNumber = '';
-                                       $nextTick(() => document.getElementById('streaming-phone-input').focus());
-                                   } else {
-                                       showFeedback('أدخل رقم هاتف صالح', true);
-                                       document.getElementById('streaming-phone-input').focus();
-                                   }
-                               "
+                               @keydown.enter.prevent="submitQuickSmsEntry()"
                                dir="ltr"
                                class="w-full py-2 px-3 pl-9 text-xs font-mono font-bold text-slate-800 lg:dark:text-slate-100 bg-transparent outline-none placeholder:text-slate-300 lg:dark:placeholder:text-slate-500 placeholder:font-normal disabled:opacity-50"
                                placeholder="مثال: 5000" />
@@ -947,22 +1037,108 @@
             </div>
             @endif
 
+            @if($hasParcelPhotoFeature)
+            {{-- شريط التصوير المدمج السريع للطرد (يظهر فقط للمكاتب المفعّلة لها parcel_photo) --}}
+            <div x-show="hasPhotoFeature" class="space-y-1.5">
+                <div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-2xl border border-slate-200/90 bg-slate-50/80 lg:dark:bg-[#1A222C] lg:dark:border-slate-700/80">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                        <button type="button"
+                                data-parcel-camera-toggle="true"
+                                @click="toggleInlineCamera()"
+                                :disabled="isClosing || isCompressingPhoto"
+                                :class="cameraOpen
+                                    ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                                    : (photoPreviewUrl
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 lg:dark:bg-emerald-500/15 lg:dark:text-emerald-300 lg:dark:border-emerald-500/30'
+                                        : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200 lg:dark:bg-[#24303F] lg:dark:text-slate-200 lg:dark:border-slate-600')"
+                                class="h-8 px-2.5 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1 transition-all active:scale-95 disabled:opacity-50 shrink-0">
+                            <span class="material-symbols-outlined text-[15px]" x-text="cameraOpen ? 'videocam_off' : 'photo_camera'"></span>
+                            <span x-text="cameraOpen ? 'إغلاق الكاميرا' : (photoPreviewUrl ? 'إعادة تصوير' : 'تصوير الطرد')"></span>
+                        </button>
+
+                        <button type="button"
+                                data-parcel-gallery-btn="true"
+                                @click="$refs.parcelGalleryInput?.click()"
+                                :disabled="isClosing || isCompressingPhoto"
+                                title="اختيار صورة من المعرض"
+                                class="h-8 px-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 lg:dark:bg-[#24303F] lg:dark:border-slate-600 lg:dark:text-slate-300 text-[11px] font-bold inline-flex items-center gap-1 transition-all active:scale-95 disabled:opacity-50 shrink-0">
+                            <span class="material-symbols-outlined text-[15px]">image</span>
+                            <span class="hidden sm:inline">المعرض</span>
+                        </button>
+
+                        <input type="file"
+                               x-ref="parcelGalleryInput"
+                               accept="image/*"
+                               class="hidden"
+                               @change="onGalleryPhotoSelected($event)" />
+                    </div>
+
+                    {{-- المعاينة المصغرة وحجم الصورة بعد الضغط --}}
+                    <template x-if="photoPreviewUrl">
+                        <div class="flex items-center gap-1.5 bg-emerald-50/90 lg:dark:bg-emerald-500/15 border border-emerald-200 lg:dark:border-emerald-500/30 rounded-xl pl-1.5 pr-1 py-0.5 shrink-0">
+                            <img :src="photoPreviewUrl"
+                                 alt="صورة الطرد"
+                                 class="w-7 h-7 rounded-lg object-cover border border-emerald-300/80 shrink-0" />
+                            <div class="leading-tight">
+                                <span class="block text-[10px] font-extrabold text-emerald-800 lg:dark:text-emerald-300">جاهزة</span>
+                                <span class="block text-[9px] font-mono font-bold text-emerald-600 lg:dark:text-emerald-400 dir-ltr" x-text="photoSizeKb + ' KB'"></span>
+                            </div>
+                            <button type="button"
+                                    @click="clearCapturedPhoto()"
+                                    title="حذف الصورة المرفقة"
+                                    class="w-5 h-5 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-700 lg:dark:bg-rose-500/25 lg:dark:text-rose-300 text-[10px] font-black flex items-center justify-center transition-colors">
+                                ✕
+                            </button>
+                        </div>
+                    </template>
+
+                    <template x-if="!photoPreviewUrl && !cameraOpen">
+                        <span class="text-[10px] text-slate-400 truncate">تُضغط وتُرسل مع الواتساب</span>
+                    </template>
+                </div>
+
+                {{-- نافذة معاينة الكاميرا المدمجة WebRTC (بدون مغادرة المودال) --}}
+                <div x-show="cameraOpen"
+                     x-cloak
+                     class="relative w-full h-36 md:h-40 rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-inner">
+                    <video x-ref="parcelCameraVideo"
+                           playsinline
+                           muted
+                           autoplay
+                           class="w-full h-full object-cover"></video>
+
+                    <div x-show="cameraStarting"
+                         class="absolute inset-0 bg-slate-950/80 flex flex-col items-center justify-center text-white gap-1.5">
+                        <span class="w-5 h-5 border-2 border-amber-400 border-t-transparent rounded-full animate-spin"></span>
+                        <span class="text-[11px] font-bold text-slate-200">جاري تشغيل الكاميرا...</span>
+                    </div>
+
+                    <button type="button"
+                            @click="stopInlineCamera()"
+                            title="إغلاق الكاميرا"
+                            class="absolute top-2 left-2 w-7 h-7 rounded-full bg-slate-900/75 hover:bg-slate-900 text-white text-xs font-bold flex items-center justify-center backdrop-blur-xs">
+                        ✕
+                    </button>
+
+                    {{-- زر الالتقاط الدائري الفوري بلمسة واحدة --}}
+                    <div class="absolute bottom-2 inset-x-0 flex items-center justify-center pointer-events-none">
+                        <button type="button"
+                                @click="snapParcelPhoto()"
+                                :disabled="cameraStarting || isCompressingPhoto"
+                                title="التقاط صورة الطرد"
+                                class="pointer-events-auto w-12 h-12 rounded-full bg-white/95 hover:bg-white p-1 shadow-lg ring-2 ring-amber-400 active:scale-90 transition-all flex items-center justify-center disabled:opacity-50">
+                            <span class="w-full h-full rounded-full flex items-center justify-center text-white transition-colors"
+                                  :class="photoPreviewUrl ? 'bg-emerald-600' : 'bg-secondary'">
+                                <span class="material-symbols-outlined text-[20px]">photo_camera</span>
+                            </span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+            @endif
+
             {{-- 5. زر الإرسال/الإضافة البرتقالي الرئيسي أسفل حقل المبلغ مباشرة --}}
-            <button type="button" @click="
-                    if (isClosing) return;
-                    const phone = normalizeText(quickSms.phone).replace(/\D/g, '');
-                    if (phone.length === 9 && /^7[01378]/.test(phone)) {
-                        addToStreamingQueue(phone, quickSms.description || 'طرد', quickSms.recipientName || '', quickSms.codAmount || null, quickSms.sourceRegion || '', quickSms.slotNumber || '');
-                        quickSms.phone = '';
-                        quickSms.description = '';
-                        quickSms.recipientName = '';
-                        quickSms.codAmount = '';
-                        quickSms.slotNumber = '';
-                        $nextTick(() => document.getElementById('streaming-phone-input').focus());
-                    } else {
-                        showFeedback('أدخل رقم هاتف صالح', true);
-                    }
-                " :disabled="quickSms.phone.length < 9 || isClosing"
+            <button type="button" @click="submitQuickSmsEntry()" :disabled="quickSms.phone.length < 9 || isClosing"
                 class="w-full py-2.5 px-4 bg-secondary hover:bg-amber-500 active:scale-[0.98] text-white font-extrabold text-xs rounded-xl shadow-md shadow-secondary/20 flex items-center justify-center gap-1.5 transition-all disabled:opacity-30 disabled:cursor-not-allowed">
                 <span class="material-symbols-outlined text-base">add_circle</span>
                 <span>إضافة واعتماد الطرد (Enter)</span>
@@ -1016,6 +1192,15 @@
                     {{-- نوع الطرد واسم المستلم إن وُجد --}}
                     <span class="text-[11px] font-bold text-slate-500 lg:dark:text-slate-400 flex-1 truncate"
                         x-text="entry.recipientName ? (entry.description + ' • ' + entry.recipientName) : entry.description"></span>
+
+                    @if($hasParcelPhotoFeature)
+                    <template x-if="entry.hasPhoto">
+                        <span title="مرفق صورة للطرد"
+                              class="px-1.5 py-0.5 rounded-md bg-teal-50 text-teal-700 border border-teal-200 lg:dark:bg-teal-500/15 lg:dark:text-teal-300 lg:dark:border-teal-500/30 text-[10px] font-bold shrink-0 inline-flex items-center">
+                            <span class="material-symbols-outlined text-[12px]">photo_camera</span>
+                        </span>
+                    </template>
+                    @endif
 
                     @if(auth('office')->check() && auth('office')->user()->hasFeature('parcel_slot_number'))
                     <template x-if="entry.slotNumber">
@@ -1099,9 +1284,13 @@
 
                         // إذا لم يتم إدخال أي طرد، نغلق المودال فوراً بدون انتظار 5 ثوانٍ
                         if (streamingQueue.length === 0) {
+                            if (hasPhotoFeature && typeof teardownPhotoCamera === 'function') teardownPhotoCamera();
                             resetQuickSms();
                             return;
                         }
+
+                        // إيقاف الكاميرا فوراً قبل بدء مهلة الإغلاق
+                        if (hasPhotoFeature && typeof teardownPhotoCamera === 'function') teardownPhotoCamera();
 
                         // تفعيل اللودنق لمدة 5 ثوانٍ لضمان وصول آخر رسالة SMS
                         isClosing = true;

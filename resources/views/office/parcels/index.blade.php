@@ -2,6 +2,7 @@
     $showSearch = true;
 
     $currentOffice = Auth::guard('office')->user();
+    $hasParcelPhotoFeature = $currentOffice && $currentOffice->hasFeature('parcel_photo');
     $defaultTpl = "عميلنا العزيز،\nمكتب: {office} ({branch})\nتم استلام طردكم: {package}\nيرجى التوجه للفرع للاستلام. شكراً لتعاملكم معنا.";
     $rawTemplate = !empty($currentOffice?->whatsapp_template)
         ? $currentOffice->whatsapp_template
@@ -179,6 +180,16 @@
                                                 <span class="font-bold text-slate-800 dark:text-slate-200 truncate max-w-[180px]"
                                                       :title="p.package_type"
                                                       x-text="p.package_type"></span>
+                                                @if($hasParcelPhotoFeature)
+                                                <button type="button"
+                                                        x-show="Boolean(p.photo_url)"
+                                                        x-cloak
+                                                        @click="openPhotoPreview(p)"
+                                                        title="معاينة صورة الطرد"
+                                                        class="w-6 h-6 rounded-md bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200/80 dark:bg-teal-500/15 dark:hover:bg-teal-500/25 dark:text-teal-300 dark:border-teal-500/30 inline-flex items-center justify-center shrink-0 transition-colors">
+                                                    <span class="material-symbols-outlined text-[14px]">photo_camera</span>
+                                                </button>
+                                                @endif
                                             </div>
                                             <p x-show="p.status === 'in_office' && p.created_at"
                                                class="text-[10px] text-slate-400 mt-0.5"
@@ -350,6 +361,47 @@
 
     <!-- مودال تعديل بيانات الطرد (في المكتب فقط) -->
     @include('office.parcels.partials.edit-parcel-modal')
+
+    @if($hasParcelPhotoFeature)
+    <!-- مودال معاينة صورة الطرد الخفيف (يحمل الصورة فقط عند الضغط على الأيقونة دون إبطاء الجدول) -->
+    <div x-show="photoPreviewModal.open"
+         x-cloak
+         @keydown.escape.window="if (photoPreviewModal.open) closePhotoPreview()"
+         class="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
+        <div class="fixed inset-0" @click="closePhotoPreview()"></div>
+
+        <div class="relative z-10 w-full max-w-md bg-white dark:bg-[#24303F] border border-slate-200 dark:border-slate-700 rounded-3xl shadow-2xl overflow-hidden">
+            <div class="px-4 py-3 border-b border-slate-100 dark:border-slate-700/70 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                    <h3 class="text-xs font-extrabold text-slate-800 dark:text-slate-100 truncate" x-text="photoPreviewModal.title || 'صورة الطرد'"></h3>
+                    <p class="text-[11px] font-mono text-slate-500 dark:text-slate-400 dir-ltr text-right" x-show="photoPreviewModal.phone" x-text="photoPreviewModal.phone"></p>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                    <a :href="photoPreviewModal.url || '#'"
+                       target="_blank"
+                       rel="noopener"
+                       title="فتح الصورة في تبويب جديد"
+                       class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors">
+                        <span class="material-symbols-outlined text-[15px]">open_in_new</span>
+                    </a>
+                    <button type="button"
+                            @click="closePhotoPreview()"
+                            class="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors">
+                        <span class="material-symbols-outlined text-[15px]">close</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="p-3 bg-slate-50 dark:bg-[#1A222C] flex items-center justify-center min-h-[220px] max-h-[75vh]">
+                <template x-if="photoPreviewModal.open && photoPreviewModal.url">
+                    <img :src="photoPreviewModal.url"
+                         :alt="photoPreviewModal.title || 'صورة الطرد'"
+                         class="max-w-full max-h-[68vh] rounded-2xl object-contain shadow-sm" />
+                </template>
+            </div>
+        </div>
+    </div>
+    @endif
 @endsection
 
 @push('scripts')

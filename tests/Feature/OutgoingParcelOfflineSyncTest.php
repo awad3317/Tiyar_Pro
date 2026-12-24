@@ -280,7 +280,7 @@ class OutgoingParcelOfflineSyncTest extends TestCase
 
         $page->assertSee('data-offline-capable="true"', false)
             ->assertSee('js/outgoing-receipt-print.js?v=3', false)
-            ->assertSee('js/mursal-core.js?v=26', false)
+            ->assertSee('js/mursal-core.js?v=27', false)
             ->assertSee('MursalOutgoingReceiptPrint', false)
             ->assertDontSee('سند هذا الطرد غير محفوظ محلياً بعد');
 

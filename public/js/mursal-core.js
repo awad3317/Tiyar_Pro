@@ -5,12 +5,13 @@
  */
 (() => {
     const DB_NAME = 'MursalDB';
-    const DB_VERSION = 11; // ترقية لإضافة جداول الطرود الصادرة والسندات أوفلاين
+    const DB_VERSION = 12; // ترقية لإضافة مخزن صور الطرود المضغوطة (parcel_photos) كـ Blob خام أوفلاين
 
     // قائمة الجداول المطلوبة للنظام حالياً ومستقبلاً
     const STORES = {
         queue: 'syncQueue',                          // طابور عام لكل الموديولات
         parcels: 'parcels',                          // طرود واردة
+        parcelPhotos: 'parcel_photos',               // صور الطرود المضغوطة (Blob خام مفهرس بـ client_uuid)
         favorites: 'favoriteCustomers',              // العملاء المميزون (لكل مكتب)
         sentShipments: 'sent_shipments',             // الشحنات المرسلة (أوفلاين + أونلاين)
         scannableParcels: 'outgoing_scannable_parcels', // الطرود الصادرة الجاهزة للمسح أوفلاين
@@ -20,6 +21,9 @@
         outgoingParcels: 'outgoing_parcels',         // الطرود الصادرة والسندات (أوفلاين + أونلاين)
         outgoingSyncQueue: 'outgoing_sync_queue',    // طابور مزامنة إنشاء الطرود الصادرة أوفلاين
     };
+
+    const isBlobLike = (val) => (typeof Blob !== 'undefined' && val instanceof Blob)
+        || Boolean(val && typeof val === 'object' && typeof val.size === 'number' && typeof val.slice === 'function');
 
     const generateClientUuid = () => {
         if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -120,15 +124,31 @@
                         outgoingQueueStore.createIndex('office_id', 'office_id', { unique: false });
                         outgoingQueueStore.createIndex('created_at', 'created_at', { unique: false });
                     }
+
+                    // 5. جدول صور الطرود المضغوطة (Blob خام مفهرس بـ client_uuid للمزامنة الأوفلاين)
+                    if (!db.objectStoreNames.contains(STORES.parcelPhotos)) {
+                        const photoStore = db.createObjectStore(STORES.parcelPhotos, { keyPath: 'client_uuid' });
+                        photoStore.createIndex('created_at', 'created_at', { unique: false });
+                    }
                 };
 
                 req.onsuccess = () => {
                     this.db = req.result;
+                    if (!this._orphanCleanupScheduled) {
+                        this._orphanCleanupScheduled = true;
+                        setTimeout(() => {
+                            this.cleanupOrphanParcelPhotos().catch(() => {});
+                        }, 2000);
+                    }
                     resolve(this);
                 };
                 req.onerror = () => reject(req.error);
             });
         },
+
+        _activePhotoUuids: new Set(),
+        _orphanCleanupScheduled: false,
+        generateClientUuid,
 
         tx(storeName, mode, work) {
             return new Promise((resolve, reject) => {
@@ -146,6 +166,68 @@
 
         put(storeName, value) {
             return this.tx(storeName, 'readwrite', (s) => s.put(plain(value)));
+        },
+
+        /**
+         * حفظ سجل ثنائي خام (مثل Blob الصور في parcel_photos) مباشرة عبر Structured Clone دون تمريره على plain()
+         */
+        putRaw(storeName, record) {
+            return this.tx(storeName, 'readwrite', (s) => s.put(record));
+        },
+
+        /**
+         * قراءة سجل خام بمفتاحه الأساسي مباشرة من الـ Object Store
+         */
+        getRaw(storeName, key) {
+            return this.tx(storeName, 'readonly', (s) => s.get(key));
+        },
+
+        /**
+         * تنظيف وقائي لصور الطرود اليتيمة التي لا تملك طلباً معلقاً في syncQueue أو مضى عليها أكثر من 7 أيام
+         */
+        async cleanupOrphanParcelPhotos(maxAgeMs = 7 * 24 * 60 * 60 * 1000) {
+            if (!this.db) {
+                await this.open();
+            }
+            if (!this.db || !this.db.objectStoreNames.contains(STORES.parcelPhotos)) {
+                return 0;
+            }
+
+            const photos = await this.getAll(STORES.parcelPhotos);
+            if (!photos || photos.length === 0) {
+                return 0;
+            }
+
+            const queueItems = await this.getAll(STORES.queue);
+            const queuedUuids = new Set();
+            for (const item of (queueItems || [])) {
+                const uuid = item?.payload?.client_uuid;
+                if (uuid) {
+                    queuedUuids.add(String(uuid));
+                }
+            }
+
+            const now = Date.now();
+            const keysToDelete = [];
+
+            for (const rec of photos) {
+                const uuid = rec?.client_uuid ? String(rec.client_uuid) : '';
+                if (!uuid) continue;
+
+                const createdAt = Number(rec.created_at || 0);
+                const isExpired = createdAt > 0 && (now - createdAt) > maxAgeMs;
+                const isTracked = queuedUuids.has(uuid) || this._activePhotoUuids.has(uuid);
+
+                if (isExpired || !isTracked) {
+                    keysToDelete.push(uuid);
+                }
+            }
+
+            if (keysToDelete.length > 0) {
+                await this.deleteMany(STORES.parcelPhotos, keysToDelete);
+            }
+
+            return keysToDelete.length;
         },
 
         putMany(storeName, values) {
@@ -1276,6 +1358,99 @@
             return entry;
         },
 
+        // بناء إعدادات الطلب (JSON افتراضياً، أو FormData تلقائياً إذا وُجد Blob صورة محفوظ لهذا الـ client_uuid)
+        async buildRequestInit({ method = 'POST', payload = null, token = '' }) {
+            const upperMethod = String(method || 'POST').toUpperCase();
+            const baseHeaders = {
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': token || '',
+            };
+
+            if (upperMethod === 'GET' || upperMethod === 'HEAD' || upperMethod === 'DELETE' || payload === null || payload === undefined) {
+                return {
+                    clientUuid: null,
+                    hasPhotoBlob: false,
+                    fetchOptions: {
+                        method: upperMethod,
+                        headers: {
+                            ...baseHeaders,
+                            'Content-Type': 'application/json',
+                        },
+                    },
+                };
+            }
+
+            const explicitlyNoPhoto = Boolean(payload && typeof payload === 'object' && payload._has_photo === false);
+
+            let outgoingPayload = payload;
+            if (outgoingPayload && typeof outgoingPayload === 'object' && !Array.isArray(outgoingPayload)) {
+                outgoingPayload = Object.fromEntries(
+                    Object.entries(outgoingPayload).filter(([k]) => !k.startsWith('_'))
+                );
+            }
+
+            const clientUuid = (outgoingPayload && typeof outgoingPayload.client_uuid === 'string' && outgoingPayload.client_uuid.trim())
+                ? outgoingPayload.client_uuid.trim()
+                : null;
+
+            let photoRecord = null;
+            if (clientUuid && !explicitlyNoPhoto) {
+                try {
+                    if (!MursalDB.db) {
+                        await MursalDB.open();
+                    }
+                    photoRecord = await MursalDB.getRaw(STORES.parcelPhotos, clientUuid);
+                } catch (_) {
+                    photoRecord = null;
+                }
+            }
+
+            if (clientUuid && photoRecord && isBlobLike(photoRecord.blob) && typeof FormData !== 'undefined') {
+                const formData = new FormData();
+                for (const [key, val] of Object.entries(outgoingPayload || {})) {
+                    if (val === null || val === undefined) continue;
+                    if (typeof val === 'boolean') {
+                        formData.append(key, val ? '1' : '0');
+                    } else if (typeof val === 'object') {
+                        formData.append(key, JSON.stringify(val));
+                    } else {
+                        formData.append(key, String(val));
+                    }
+                }
+
+                const mime = String(photoRecord.blob.type || photoRecord.mime_type || 'image/jpeg').toLowerCase();
+                let ext = '.jpg';
+                if (mime.includes('webp')) ext = '.webp';
+                else if (mime.includes('png')) ext = '.png';
+
+                formData.append('photo', photoRecord.blob, `${clientUuid}${ext}`);
+
+                // لا نحدد Content-Type يدوياً حتى يضبط المتصفح multipart/form-data والـ boundary تلقائياً
+                return {
+                    clientUuid,
+                    hasPhotoBlob: true,
+                    fetchOptions: {
+                        method: upperMethod,
+                        headers: baseHeaders,
+                        body: formData,
+                    },
+                };
+            }
+
+            return {
+                clientUuid,
+                hasPhotoBlob: false,
+                fetchOptions: {
+                    method: upperMethod,
+                    headers: {
+                        ...baseHeaders,
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(outgoingPayload),
+                },
+            };
+        },
+
         // معالجة الطابور بشكل عام
         async process(onSessionExpired) {
             if (this.isSyncing || !navigator.onLine) return;
@@ -1302,27 +1477,13 @@
                             }
 
                             const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
-                            const fetchOptions = {
-                                method: method,
-                                headers: {
-                                    'Content-Type': 'application/json',
-                                    'Accept': 'application/json',
-                                    'X-CSRF-TOKEN': token || ''
-                                }
-                            };
+                            const reqInit = await this.buildRequestInit({
+                                method,
+                                payload: item.payload,
+                                token: token || '',
+                            });
 
-                            // لا نرسل body في طلبات DELETE أو GET أو HEAD، وننظّف الحقول الداخلية التي تبدأ بـ _
-                            if (method !== 'GET' && method !== 'HEAD' && method !== 'DELETE' && item.payload !== null && item.payload !== undefined) {
-                                let outgoingPayload = item.payload;
-                                if (outgoingPayload && typeof outgoingPayload === 'object' && !Array.isArray(outgoingPayload)) {
-                                    outgoingPayload = Object.fromEntries(
-                                        Object.entries(outgoingPayload).filter(([k]) => !k.startsWith('_'))
-                                    );
-                                }
-                                fetchOptions.body = JSON.stringify(outgoingPayload);
-                            }
-
-                            const res = await fetch(endpoint, fetchOptions);
+                            const res = await fetch(endpoint, reqInit.fetchOptions);
 
                             if (res.status === 401 || res.status === 419) {
                                 if (typeof onSessionExpired === 'function') onSessionExpired();
@@ -1399,9 +1560,19 @@
                                     }
                                 }
 
+                                // حذف Blob الصورة من IndexedDB فور نجاح المزامنة (200 OK) لمنع تراكم المساحة على جهاز المستخدم
+                                if (res.ok && reqInit.clientUuid) {
+                                    MursalDB._activePhotoUuids.delete(reqInit.clientUuid);
+                                    await MursalDB.delete(STORES.parcelPhotos, reqInit.clientUuid).catch(() => {});
+                                }
+
                                 await MursalDB.delete(STORES.queue, item.seq);
                             } else if (isNonRetryable) {
-                                // خطأ في البيانات لا يمكن حله بإعادة المحاولة: نحذفه من الطابور حتى لا يعلق
+                                // خطأ في البيانات لا يمكن حله بإعادة المحاولة: نحذفه من الطابور وننظف أي صورة مرتبطة به حتى لا تعلق
+                                if (reqInit.clientUuid) {
+                                    MursalDB._activePhotoUuids.delete(reqInit.clientUuid);
+                                    await MursalDB.delete(STORES.parcelPhotos, reqInit.clientUuid).catch(() => {});
+                                }
                                 if (item.payload?._transit_parcel_id) {
                                     await MursalDB.delete(STORES.parcels, 'temp-transit-' + String(item.payload._transit_parcel_id)).catch(() => {});
                                 }
@@ -1818,14 +1989,29 @@
                 });
             },
 
-            // ---------- الإرسال التدريجي الفردي الموحد (Streaming Dispatch) ----------
-            addToStreamingQueue(phone, description, recipientName = '', codAmount = null, sourceRegion = '', slotNumber = '') {
+            // ---------- الإرسال التدريجي الفردي الموحد (Single Source of Truth لكل صفحات المكتب) ----------
+            addToStreamingQueue(phone, description, recipientName = '', codAmount = null, sourceRegion = '', slotNumber = '', photoOrOptions = null) {
                 const id = ++this.streamingIdCounter;
                 const parsedCod = (codAmount !== null && codAmount !== '' && !isNaN(codAmount)) ? parseFloat(codAmount) : null;
                 const cleanRegion = String(sourceRegion || this.quickSms?.sourceRegion || '').trim();
                 const cleanSlot = String(slotNumber || '').trim();
+
+                let photoBlob = null;
+                if (isBlobLike(photoOrOptions)) {
+                    photoBlob = photoOrOptions;
+                } else if (photoOrOptions && typeof photoOrOptions === 'object' && isBlobLike(photoOrOptions.photoBlob)) {
+                    photoBlob = photoOrOptions.photoBlob;
+                }
+
+                const clientUuid = (photoOrOptions && typeof photoOrOptions === 'object' && typeof photoOrOptions.clientUuid === 'string' && photoOrOptions.clientUuid.trim())
+                    ? photoOrOptions.clientUuid.trim().toLowerCase()
+                    : generateClientUuid();
+
+                const hasPhoto = Boolean(photoBlob);
+
                 const entry = {
                     id,
+                    clientUuid,
                     phone,
                     description,
                     recipientName: (recipientName || '').trim(),
@@ -1833,122 +2019,77 @@
                     sourceRegion: cleanRegion || null,
                     slotNumber: cleanSlot || null,
                     channel: this.quickSms?.channel || 'whatsapp',
+                    hasPhoto,
                     status: 'pending',   // pending | success | failed
                     message: '',
                     smsSent: false,
                     whatsappSent: false,
+                    whatsappQueued: false,
                 };
+
                 this.streamingQueue.unshift(entry);
-                this.dispatchSingle(entry);
+
+                let photoSavePromise = null;
+                if (hasPhoto && window.MursalDB) {
+                    window.MursalDB._activePhotoUuids.add(clientUuid);
+                    photoSavePromise = window.MursalDB.open()
+                        .then(() => window.MursalDB.putRaw(STORES.parcelPhotos, {
+                            client_uuid: clientUuid,
+                            blob: photoBlob,
+                            mime_type: photoBlob.type || 'image/jpeg',
+                            created_at: Date.now(),
+                        }));
+                }
+
+                this.dispatchSingle(entry, photoSavePromise);
                 return entry;
             },
 
-            async dispatchSingle(entry) {
-                const url = (typeof ROUTES !== 'undefined' && ROUTES.quickSendSingle) 
-                            ? ROUTES.quickSendSingle 
-                            : '/office/parcels/quick-send-single';
+            async dispatchSingle(entry, photoSavePromise = null) {
+                if (photoSavePromise) {
+                    await photoSavePromise;
+                }
+
+                if (!entry.clientUuid) {
+                    entry.clientUuid = generateClientUuid();
+                }
+
+                const url = this.quickSendSingleEndpoint
+                    || ((typeof ROUTES !== 'undefined' && ROUTES.quickSendSingle) ? ROUTES.quickSendSingle : '/office/parcels/quick-send-single');
 
                 const payload = {
+                    client_uuid: entry.clientUuid,
                     phone: entry.phone,
                     description: entry.description,
                     recipient_name: entry.recipientName || null,
                     cod_amount: (entry.codAmount && entry.codAmount > 0) ? entry.codAmount : null,
                     source_region: entry.sourceRegion || null,
                     slot_number: entry.slotNumber || null,
-                    channel: entry.channel || this.quickSms?.channel || 'whatsapp'
-                };
-
-                const runOfflineFallback = async () => {
-                    const tempId = 'temp-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6);
-                    const wantsSms = payload.channel === 'sms' || payload.channel === 'both';
-                    const isLocalSmsMode = Boolean(wantsSms && window.TiyarLocalSms && window.TiyarLocalSms.isEnabled());
-
-                    const localParcel = {
-                        id: tempId,
-                        recipient_phone: entry.phone,
-                        recipient_name: entry.recipientName || null,
-                        package_type: entry.description || 'طرد',
-                        cod_amount: payload.cod_amount,
-                        source_region: payload.source_region || null,
-                        slot_number: payload.slot_number || null,
-                        status: 'in_office',
-                        sms_status: isLocalSmsMode ? 'pending' : null,
-                        sms_failure_reason: null,
-                        sms_provider_message_id: null,
-                        created_at: new Date().toISOString(),
-                        is_local_temp: true,
-                    };
-
-                    let localSmsResult = null;
-                    if (isLocalSmsMode) {
-                        localSmsResult = await window.TiyarLocalSms.sendOfflineParcelSms(localParcel);
-                        if (localSmsResult.ok) {
-                            localParcel.sms_status = 'sent';
-                            localParcel.sms_provider_message_id = localSmsResult.provider_message_id || null;
-                        } else {
-                            localParcel.sms_status = 'failed';
-                            localParcel.sms_failure_reason = localSmsResult.message || 'تطبيق تيار SMS غير مشغّل على هذا الجوال.';
-                        }
-                    }
-
-                    if (window.MursalDB) {
-                        await window.MursalDB.put(window.MURSAL_STORES.parcels, localParcel).catch(() => {});
-                    }
-
-                    if (window.MursalSync) {
-                        const syncPayload = {
-                            ...payload,
-                            _temp_parcel_id: tempId,
-                        };
-                        if (localSmsResult && localSmsResult.ok) {
-                            syncPayload.already_sent_locally = true;
-                            syncPayload.sms_provider_message_id = localSmsResult.provider_message_id || null;
-                        }
-                        await window.MursalSync.enqueue(url, syncPayload);
-                        if (window.MursalDB) {
-                            this.syncQueue = await window.MursalDB.getAll(window.MURSAL_STORES.queue);
-                        }
-                    }
-
-                    const idx = this.streamingQueue.findIndex(item => item.id === entry.id);
-                    if (idx !== -1) {
-                        this.streamingQueue[idx].status = 'success';
-                        this.streamingQueue[idx].smsSent = Boolean(localSmsResult?.ok);
-                        this.streamingQueue[idx].message = localSmsResult?.ok
-                            ? 'تم الحفظ وإرسال SMS محلياً (بدون إنترنت)'
-                            : 'تم الحفظ محلياً (بانتظار المزامنة)';
-                        this.streamingQueue = [...this.streamingQueue];
-                    }
-
-                    if (isLocalSmsMode && localSmsResult && !localSmsResult.ok) {
-                        this.showFeedback(localSmsResult.message, true);
-                    }
+                    channel: entry.channel || this.quickSms?.channel || 'whatsapp',
+                    _has_photo: Boolean(entry.hasPhoto),
                 };
 
                 if (!navigator.onLine || !this.isOnline) {
-                    await runOfflineFallback();
+                    await this.handleOfflineSingleDispatch(entry, payload);
                     return;
                 }
 
                 try {
-                    const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
-
-                    const response = await fetch(url, {
+                    const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                    const reqInit = await MursalSync.buildRequestInit({
                         method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Accept': 'application/json',
-                            'X-CSRF-TOKEN': token || ''
-                        },
-                        body: JSON.stringify(payload)
+                        payload,
+                        token,
                     });
 
+                    const response = await fetch(url, reqInit.fetchOptions);
                     const data = await response.json().catch(() => ({}));
 
-                    const targetIndex = this.streamingQueue.findIndex(item => item.id === entry.id);
+                    const targetIndex = this.streamingQueue.findIndex((item) => item.id === entry.id);
+                    const isSuccess = Boolean(response.ok && (data.success === true || data.status === 'success'));
 
                     if (targetIndex !== -1) {
-                        if (response.ok && (data.success === true || data.status === 'success')) {
+                        if (isSuccess) {
                             this.streamingQueue[targetIndex].status = 'success';
                             this.streamingQueue[targetIndex].smsSent = Boolean(data.sms_sent);
                             this.streamingQueue[targetIndex].whatsappSent = Boolean(data.whatsapp_sent);
@@ -1957,35 +2098,185 @@
                             this.streamingQueue[targetIndex].status = 'failed';
                             this.streamingQueue[targetIndex].error = data.message || 'فشل الإرسال';
                         }
-                        
+
                         this.streamingQueue = [...this.streamingQueue];
                     }
 
-                    if (response.ok && data.parcel && window.MursalDB) {
-                        await window.MursalDB.put(window.MURSAL_STORES.parcels, data.parcel).catch(() => {});
-                    }
-
-                    // إرسال محلي مباشر عبر تطبيق «تيار SMS» إذا تطلب الرد ذلك
-                    if (response.ok && data.local_sms?.required && window.TiyarLocalSms) {
-                        const localRes = await window.TiyarLocalSms.dispatchLocalSms(data.local_sms);
-                        const idxAfter = this.streamingQueue.findIndex(item => item.id === entry.id);
-                        if (idxAfter !== -1) {
-                            this.streamingQueue[idxAfter].smsSent = Boolean(localRes.ok);
-                            this.streamingQueue = [...this.streamingQueue];
-                        }
-                        if (!localRes.ok) {
-                            this.showFeedback(localRes.message, true);
+                    // تنظيف Blob الصورة من IndexedDB فور نجاح الإرسال للسيرفر
+                    if (isSuccess && entry.clientUuid && window.MursalDB) {
+                        window.MursalDB._activePhotoUuids.delete(entry.clientUuid);
+                        if (entry.hasPhoto || reqInit.hasPhotoBlob) {
+                            await window.MursalDB.delete(STORES.parcelPhotos, entry.clientUuid).catch(() => {});
                         }
                     }
 
-                    // تحديث جدول الطرود بالصفحة إن وُجد
-                    if (response.ok && typeof this.refreshFromServer === 'function') {
-                        this.refreshFromServer();
+                    if (data && data.sms_out_of_balance && typeof this.handleSmsOutOfBalance === 'function') {
+                        this.handleSmsOutOfBalance(data.sms_status_data);
                     }
 
+                    if (response.ok) {
+                        if (data.parcel && window.MursalDB) {
+                            await window.MursalDB.put(STORES.parcels, data.parcel).catch(() => {});
+                        }
+
+                        // إذا كنا داخل صفحة الطرود الرئيسية نحدّث القائمة المحلية بالذاكرة فوراً دون إعادة جلب القائمة كاملة
+                        if (Array.isArray(this.parcels) && data.parcel) {
+                            const exists = this.parcels.some((p) => p.id === data.parcel.id);
+                            if (!exists) {
+                                this.parcels = typeof this.sortParcels === 'function'
+                                    ? this.sortParcels([data.parcel, ...this.parcels])
+                                    : [data.parcel, ...this.parcels];
+                                if (typeof this.recomputeStatusCounts === 'function') {
+                                    this.recomputeStatusCounts();
+                                }
+                                if (typeof this.refreshScrollObserver === 'function' && typeof this.$nextTick === 'function') {
+                                    this.$nextTick(() => this.refreshScrollObserver());
+                                }
+                            } else {
+                                const idx = this.parcels.findIndex((p) => p.id === data.parcel.id);
+                                if (idx !== -1) {
+                                    this.parcels[idx] = data.parcel;
+                                    this.parcels = [...this.parcels];
+                                }
+                            }
+                        } else if (typeof this.refreshFromServer === 'function') {
+                            this.refreshFromServer();
+                        }
+
+                        // تنفيذ الإرسال المحلي لتطبيق «تيار SMS» وتحديث الطرد في الواجهة و MursalDB فوراً حسب النتيجة
+                        if (data.local_sms?.required && window.TiyarLocalSms) {
+                            const localRes = await window.TiyarLocalSms.dispatchLocalSms(data.local_sms);
+                            const updatedStatus = localRes.sms_status || (localRes.ok ? 'sent' : 'failed');
+                            const updatedReason = localRes.ok ? null : (localRes.message || 'تعذر إرسال الرسالة محلياً.');
+
+                            if (Array.isArray(this.parcels)) {
+                                const pIdx = this.parcels.findIndex((p) => String(p.id) === String(data.local_sms.parcel_id));
+                                if (pIdx !== -1) {
+                                    const nextParcel = {
+                                        ...this.parcels[pIdx],
+                                        sms_status: updatedStatus,
+                                        sms_failure_reason: updatedReason,
+                                        sms_provider_message_id: localRes.provider_message_id || this.parcels[pIdx].sms_provider_message_id || null,
+                                    };
+                                    this.parcels[pIdx] = nextParcel;
+                                    this.parcels = typeof this.sortParcels === 'function'
+                                        ? this.sortParcels(this.parcels)
+                                        : [...this.parcels];
+                                    if (window.MursalDB) {
+                                        await window.MursalDB.put(STORES.parcels, nextParcel).catch(() => {});
+                                    }
+                                }
+                            }
+
+                            const qIdx = this.streamingQueue.findIndex((item) => item.id === entry.id);
+                            if (qIdx !== -1) {
+                                this.streamingQueue[qIdx].smsSent = Boolean(localRes.ok);
+                                this.streamingQueue = [...this.streamingQueue];
+                            }
+
+                            if (!localRes.ok && typeof this.showFeedback === 'function') {
+                                this.showFeedback(localRes.message, true);
+                            }
+                        }
+                    }
+
+                    if ((data.sms_sent || payload.channel === 'sms' || payload.channel === 'both') && typeof this.scheduleSmsStatusCheck === 'function') {
+                        this.scheduleSmsStatusCheck(7000);
+                    }
                 } catch (err) {
                     console.warn('Streaming dispatch online error, handling offline fallback:', err);
-                    await runOfflineFallback();
+                    await this.handleOfflineSingleDispatch(entry, payload);
+                }
+            },
+
+            async handleOfflineSingleDispatch(entry, payload) {
+                const tempId = 'temp-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6);
+                const wantsSms = payload.channel === 'sms' || payload.channel === 'both';
+                const isLocalSmsMode = Boolean(wantsSms && window.TiyarLocalSms && window.TiyarLocalSms.isEnabled());
+                const url = this.quickSendSingleEndpoint
+                    || ((typeof ROUTES !== 'undefined' && ROUTES.quickSendSingle) ? ROUTES.quickSendSingle : '/office/parcels/quick-send-single');
+
+                const localParcel = {
+                    id: tempId,
+                    client_uuid: entry.clientUuid || payload.client_uuid || null,
+                    recipient_phone: entry.phone,
+                    recipient_name: entry.recipientName || null,
+                    package_type: entry.description || 'طرد',
+                    cod_amount: payload.cod_amount,
+                    source_region: payload.source_region || null,
+                    slot_number: payload.slot_number || null,
+                    has_local_photo: Boolean(entry.hasPhoto),
+                    status: 'in_office',
+                    sms_status: isLocalSmsMode ? 'pending' : null,
+                    sms_failure_reason: null,
+                    sms_provider_message_id: null,
+                    created_at: new Date().toISOString(),
+                    is_local_temp: true,
+                };
+
+                let localSmsResult = null;
+                if (isLocalSmsMode) {
+                    localSmsResult = await window.TiyarLocalSms.sendOfflineParcelSms(localParcel);
+                    if (localSmsResult.ok) {
+                        localParcel.sms_status = 'sent';
+                        localParcel.sms_failure_reason = null;
+                        localParcel.sms_provider_message_id = localSmsResult.provider_message_id || null;
+                    } else {
+                        localParcel.sms_status = 'failed';
+                        localParcel.sms_failure_reason = localSmsResult.message || 'تطبيق تيار SMS غير مشغّل على هذا الجوال.';
+                    }
+                }
+
+                if (window.MursalDB) {
+                    await window.MursalDB.put(STORES.parcels, localParcel).catch(() => {});
+                }
+
+                if (Array.isArray(this.parcels)) {
+                    this.parcels = typeof this.sortParcels === 'function'
+                        ? this.sortParcels([localParcel, ...this.parcels])
+                        : [localParcel, ...this.parcels];
+                    if (typeof this.recomputeStatusCounts === 'function') {
+                        this.recomputeStatusCounts();
+                    }
+                    if (typeof this.refreshScrollObserver === 'function' && typeof this.$nextTick === 'function') {
+                        this.$nextTick(() => this.refreshScrollObserver());
+                    }
+                }
+
+                if (window.MursalSync) {
+                    const syncPayload = {
+                        ...payload,
+                        _temp_parcel_id: tempId,
+                    };
+                    if (localSmsResult && localSmsResult.ok) {
+                        syncPayload.already_sent_locally = true;
+                        syncPayload.sms_provider_message_id = localSmsResult.provider_message_id || null;
+                    }
+                    await window.MursalSync.enqueue(url, syncPayload);
+                    if (entry.clientUuid && window.MursalDB) {
+                        // أصبحت الصورة الآن مرتبطة بعنصر syncQueue رسمياً فلا حاجة لبقائها في المجموعة المؤقتة
+                        window.MursalDB._activePhotoUuids.delete(entry.clientUuid);
+                    }
+                    if (window.MursalDB) {
+                        this.syncQueue = await window.MursalDB.getAll(STORES.queue);
+                    }
+                    if (typeof this.recomputePendingIds === 'function') {
+                        this.recomputePendingIds();
+                    }
+                }
+
+                const targetIndex = this.streamingQueue.findIndex((item) => item.id === entry.id);
+                if (targetIndex !== -1) {
+                    this.streamingQueue[targetIndex].status = 'success';
+                    this.streamingQueue[targetIndex].smsSent = Boolean(localSmsResult?.ok);
+                    this.streamingQueue[targetIndex].message = localSmsResult?.ok
+                        ? 'تم الحفظ وإرسال SMS محلياً (بدون إنترنت)'
+                        : 'تم الحفظ محلياً (بانتظار المزامنة)';
+                    this.streamingQueue = [...this.streamingQueue];
+                }
+
+                if (isLocalSmsMode && localSmsResult && !localSmsResult.ok && typeof this.showFeedback === 'function') {
+                    this.showFeedback(localSmsResult.message, true);
                 }
             },
 
